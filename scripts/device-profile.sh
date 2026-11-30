@@ -19,6 +19,16 @@ ssh "$target" "gizlet install /tmp/$id.gzl && rm -f /tmp/$id.gzl"
 saves=$(ssh "$target" "for p in /data/device/packages /opt/gizlet; do [ -d \$p/apps/$id ] && { echo \$p/saves/$id; break; }; done")
 [ -n "$saves" ] || { echo "cannot find $id on $host" >&2; exit 1; }
 
+# The runs' settings would make every later Launcher start an autopilot run,
+# so put back what dev.env held before, however the script ends.
+backup=$saves/dev.env.before-profile
+ssh "$target" "mkdir -p $saves && if [ -f $saves/dev.env ] && [ ! -f $backup ]; then cp $saves/dev.env $backup; fi"
+cleanup() {
+    ssh "$target" "rm -f $saves/profile.txt; if [ -f $backup ]; then mv $backup $saves/dev.env; else rm -f $saves/dev.env; fi" || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
 run() {
     label=$1
     shift
@@ -40,4 +50,3 @@ for part in hud stats outside room shadows plates outline chef lights 3d; do
     run "no $part" OVEREATEN_PROFILE=2 "OVEREATEN_SKIP=$part"
 done
 run stages OVEREATEN_PROFILE=1
-ssh "$target" "rm -f $saves/dev.env $saves/profile.txt"

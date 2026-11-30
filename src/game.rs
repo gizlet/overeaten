@@ -7,6 +7,9 @@ use crate::rules::*;
 use crate::tasks::{draw_goals, Goal, State, Tally};
 use std::ops::{Add, Mul, Sub};
 
+/// How close to the serving point a plate past its laps is taken back.
+const RETURN_WINDOW: f32 = 8.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct V2 {
     pub x: f32,
@@ -461,6 +464,21 @@ impl Round {
         }
     }
 
+    /// The travel at which the kitchen takes `p` back: its first pass of
+    /// the serving point after its laps, as `move_belts` decides.
+    pub fn return_travel(&self, p: &Plate) -> f32 {
+        let belt = &self.layout.belts[p.belt];
+        let due = RULES.laps * belt.perimeter();
+        let extra = (due - p.travelled).max(0.0);
+        let at_due = belt.wrap(p.s + extra);
+        let ahead = if belt.gap(belt.serve_s(), at_due).abs() < RETURN_WINDOW {
+            0.0
+        } else {
+            belt.wrap(belt.serve_s() - RETURN_WINDOW - at_due)
+        };
+        p.travelled + extra + ahead
+    }
+
     fn move_belts(&mut self, dt: f32) {
         let d = RULES.belt_speed * dt;
         for t in &mut self.belt_travel {
@@ -474,7 +492,7 @@ impl Round {
             p.age += dt;
             if p.leaving > 0.0 {
                 p.leaving += dt * 2.5;
-            } else if p.travelled > RULES.laps * b.perimeter() && b.gap(b.serve_s(), p.s).abs() < 8.0 {
+            } else if p.travelled > RULES.laps * b.perimeter() && b.gap(b.serve_s(), p.s).abs() < RETURN_WINDOW {
                 p.leaving = 1e-3;
             }
         }
@@ -980,6 +998,24 @@ mod tests {
         for _ in 0..60 {
             r.update(1.0 / 60.0, Controls::default());
         }
+    }
+
+    #[test]
+    fn plates_go_back_where_their_cards_run_out() {
+        let mut r = Round::new(0, 0, 5);
+        let due: Vec<(u32, f32)> = r.plates.iter().map(|p| (p.id, r.return_travel(p))).collect();
+        let step = RULES.belt_speed / 60.0;
+        let mut checked = 0;
+        for _ in 0..(60.0 * r.def().duration) as usize {
+            r.update(1.0 / 60.0, Controls::default());
+            for p in r.plates.iter().filter(|p| p.leaving > 0.0 && p.leaving < 0.01) {
+                if let Some(&(_, end)) = due.iter().find(|d| d.0 == p.id) {
+                    assert!((p.travelled - end).abs() <= 2.0 * step, "plate {} left at {} not {end}", p.id, p.travelled);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::m3::{v3, M4};
 use crate::mesh::Builder;
 use crate::render::{self, begin3d, end3d, Camera, Lighting, Look};
 use crate::rules::*;
-use crate::tasks::{Goal, Kind, State};
+use crate::tasks::{Goal, Kind, State, Tally};
 use crate::text as tx;
 use crate::ui::{self, pal::*};
 use raylib_sys::{self as ffi, Color, Mesh, Rectangle, RenderTexture2D};
@@ -423,7 +423,7 @@ fn level_ticket(app: &App, i: usize, cx: f32) {
         // The room's name, then its tasks.
         gfx::text(d.name.get(app.lang), x + 126.0, y + 10.0, 18.0, INK, Align::Left);
         for (row, goal) in std::iter::once(&d.main).chain(&app.ticket_goals).enumerate() {
-            goal_line(app, goal, State::Open, x + 126.0, y + 41.0 + row as f32 * 23.0, w - 140.0, INK);
+            goal_line(app, goal, State::Open, None, x + 126.0, y + 41.0 + row as f32 * 23.0, w - 140.0, INK);
         }
         let open = app.save.level_open(i);
         let (bx, by, bw, bh) = (x + w - 104.0, y + 107.0, 90.0, 26.0);
@@ -454,8 +454,17 @@ fn dining(app: &App) {
     }
 }
 
-fn goal_line(app: &App, goal: &Goal, state: State, x: f32, y: f32, width: f32, color: Color) {
+/// A goal's icon and text, with its count so far on the right when `tally`
+/// is given and the goal counts something.
+#[allow(clippy::too_many_arguments)]
+fn goal_line(app: &App, goal: &Goal, state: State, tally: Option<&Tally>, x: f32, y: f32, width: f32, color: Color) {
     goal_icon(goal, x + 9.0, y, 7.0, state);
+    let mut width = width;
+    if let Some(count) = tally.and_then(|t| goal.tally_text(t, app.lang)) {
+        let shown = if state == State::Done { MINT } else { MUSTARD };
+        let used = gfx::text(&count, x + width, y - 8.0, 16.0, shown, Align::Right);
+        width -= used + 12.0;
+    }
     let label = goal.text(app.lang);
     let size = 15.0;
     let size = size * ((width - 23.0) / gfx::measure(&label, size)).min(1.0);
@@ -993,7 +1002,7 @@ fn pause(app: &App, sel: usize) {
     let goals = std::iter::once((&round.def().main, round.main_state))
         .chain(round.goals.iter().zip(round.goal_state.iter().copied()));
     for (row, (goal, state)) in goals.enumerate() {
-        goal_line(app, goal, state, 136.0, top + 62.0 + row as f32 * 25.0, 368.0, CREAM);
+        goal_line(app, goal, state, Some(&round.tally), 136.0, top + 62.0 + row as f32 * 25.0, 368.0, CREAM);
     }
     for (index, item) in items.iter().enumerate() {
         let y = top + menu_offset + index as f32 * 40.0;
