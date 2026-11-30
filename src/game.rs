@@ -56,6 +56,8 @@ impl Mul<f32> for V2 {
 
 #[derive(Clone, Debug)]
 pub struct Plate {
+    /// Counts up from 1 within a meal.
+    pub id: u32,
     pub dish: usize,
     pub belt: usize,
     pub s: f32,
@@ -158,6 +160,8 @@ pub struct Round {
     pub lean: f32,
     /// When a plate last went onto a belt, for the chef.
     pub last_served: f32,
+    /// Plates served so far, for their ids.
+    pub serial: u32,
     last_dish: Option<usize>,
     last_eat_t: f32,
     bites: Vec<f32>,
@@ -203,6 +207,7 @@ impl Round {
             belt_travel: vec![0.0; n],
             next_dish: vec![0; n],
             collapses: 0,
+            serial: 0,
             lean: 0.0,
             last_served: -9.0,
             last_dish: None,
@@ -238,6 +243,7 @@ impl Round {
                 s -= gap;
                 let dish = r.pick_dish(b);
                 r.plates.push(Plate {
+                    id: { r.serial += 1; r.serial },
                     dish,
                     belt: b,
                     s: belt.wrap(s),
@@ -529,6 +535,7 @@ impl Round {
                 d
             };
             self.plates.push(Plate {
+                id: { self.serial += 1; self.serial },
                 dish,
                 belt: b,
                 s: belt.serve_s(),
@@ -724,13 +731,13 @@ impl Round {
                 give("hero.mage.first", won);
                 give("hero.mage.feat", t.plates >= 20);
             }
-            "office" => {
-                give("hero.office.first", won);
-                give("hero.office.feat", won && t.main_done.is_some_and(|at| at <= 60.0));
+            "rogue" => {
+                give("hero.rogue.first", won);
+                give("hero.rogue.feat", won && t.main_done.is_some_and(|at| at <= 60.0));
             }
-            "student" => {
-                give("hero.student.first", won);
-                give("hero.student.feat", won && t.max_combo >= 6);
+            "barbarian" => {
+                give("hero.barbarian.first", won);
+                give("hero.barbarian.feat", won && t.max_combo >= 6);
             }
             _ => {
                 give("hero.skeleton.first", won);
@@ -1071,7 +1078,7 @@ mod tests {
         let b = r.layout.belts[0];
         let x = (door.x0 + door.x1) / 2.0;
         let s = x - (b.cx - b.half);
-        r.plates = vec![Plate { dish: 0, belt: 0, s, travelled: 0.0, age: 9.0, leaving: 0.0, served_at: 0.0 }];
+        r.plates = vec![Plate { id: 1, dish: 0, belt: 0, s, travelled: 0.0, age: 9.0, leaving: 0.0, served_at: 0.0 }];
         r.player.pos = V2::new(x, b.cy - b.outer() - BODY - 8.0);
         assert_eq!(r.reachable(), None);
         r.t = door.phase + door.shut + 1.0;

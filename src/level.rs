@@ -35,6 +35,9 @@ pub struct Belt {
     pub floor: f32,
     /// How often each everyday dish comes out here.
     pub weights: [u32; 6],
+    /// A loop round the room: guests walk inside it and the kitchen is
+    /// outside, behind the far straight.
+    pub ring: bool,
 }
 
 impl Belt {
@@ -100,6 +103,13 @@ impl Belt {
         let spine = V2::new(p.x.clamp(self.cx - self.half, self.cx + self.half), self.cy);
         let d = p - spine;
         let dist = d.len();
+        if self.ring {
+            let max = self.r - RIM - pad;
+            if dist <= max {
+                return p;
+            }
+            return spine + d * (max / dist.max(1e-3));
+        }
         let min = self.outer() + pad;
         if dist >= min {
             return p;
@@ -243,7 +253,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32, prop: Prop) -> Obstacle {
 const EVEN: [u32; 6] = [3, 3, 3, 3, 3, 2];
 
 fn belt(cx: f32, cy: f32, half: f32, r: f32, dir: f32) -> Belt {
-    Belt { cx, cy, half, r, dir, floor: 0.0, weights: EVEN }
+    Belt { cx, cy, half, r, dir, floor: 0.0, weights: EVEN, ring: false }
 }
 
 impl Layout {
@@ -266,9 +276,19 @@ impl Layout {
     pub fn of(i: usize) -> Layout {
         match i {
             0 => {
-                let mut l = Layout::base(vec![belt(750.0, 520.0, 300.0, 86.0, 1.0)]);
-                l.obstacles.push(circle(205.0, 900.0, 40.0, Prop::Plant));
-                l.obstacles.push(circle(1295.0, 900.0, 40.0, Prop::Plant));
+                // The belt leaves the kitchen, rounds the room and comes back;
+                // guests eat from inside the loop.
+                let mut b = belt(750.0, 560.0, 320.0, 270.0, 1.0);
+                b.ring = true;
+                let mut l = Layout::base(vec![b]);
+                let inner = b.r - RIM - 26.0;
+                for x in [520.0, 980.0] {
+                    l.obstacles.push(circle(x, b.cy - inner, 21.0, Prop::Stool));
+                    l.obstacles.push(circle(x, b.cy + inner, 21.0, Prop::Stool));
+                }
+                l.obstacles.push(circle(330.0, b.cy, 38.0, Prop::Plant));
+                l.obstacles.push(circle(1170.0, b.cy, 38.0, Prop::Plant));
+                l.start = V2::new(750.0, 680.0);
                 l
             }
             1 => {

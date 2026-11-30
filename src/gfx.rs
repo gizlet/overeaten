@@ -59,6 +59,13 @@ pub struct View {
 
 thread_local! {
     static FONTS: RefCell<Fonts> = RefCell::new(Fonts::default());
+    static EDGES: std::cell::Cell<(f32, f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, W, H)) };
+}
+
+/// The window's edges in canvas pixels this frame, as (left, top, right,
+/// bottom): wider than the canvas when the window is wider than 4:3.
+pub fn edges() -> (f32, f32, f32, f32) {
+    EDGES.with(|e| e.get())
 }
 
 /// The drawing area and window pixels per drawing unit. On macOS a high-DPI
@@ -78,6 +85,7 @@ pub fn begin_frame() -> View {
     let (sw, sh, dpi) = surface();
     let zoom = (sw / W).min(sh / H).max(0.05);
     let view = View { zoom, ox: ((sw - W * zoom) / 2.0).floor(), oy: ((sh - H * zoom) / 2.0).floor(), px: zoom * dpi };
+    EDGES.with(|e| e.set((-view.ox / zoom, -view.oy / zoom, (sw - view.ox) / zoom, (sh - view.oy) / zoom)));
     FONTS.with(|f| f.borrow_mut().frame(view.px));
     view
 }
@@ -91,19 +99,15 @@ pub fn camera(view: View, shake: (f32, f32)) -> Camera2D {
     }
 }
 
-/// Covers whatever lies outside the canvas, in window coordinates.
-pub fn letterbox(view: View, c: Color) {
-    let (sw, sh, _) = surface();
-    let (w, h) = (W * view.zoom, H * view.zoom);
-    let r = |x: f32, y: f32, w: f32, h: f32| unsafe {
-        if w > 0.0 && h > 0.0 {
-            ffi::DrawRectangleRec(Rectangle { x, y, width: w, height: h }, c);
-        }
-    };
-    r(0.0, 0.0, view.ox, sh);
-    r(view.ox + w, 0.0, sw - view.ox - w, sh);
-    r(0.0, 0.0, sw, view.oy);
-    r(0.0, view.oy + h, sw, sh - view.oy - h);
+/// Covers whatever lies outside the canvas. Drawn in canvas pixels inside the
+/// view's camera: outside a 2D mode raylib scales by the window's DPI on
+/// macOS, which would widen the bars over the canvas.
+pub fn letterbox(c: Color) {
+    let m = 1.0e5;
+    rect(-m, -m, m, H + 2.0 * m, c);
+    rect(W, -m, m, H + 2.0 * m, c);
+    rect(0.0, -m, W, m, c);
+    rect(0.0, H, W, m, c);
 }
 
 // ---- Shapes ------------------------------------------------------------
@@ -135,6 +139,44 @@ pub fn rrect_lines(x: f32, y: f32, w: f32, h: f32, r: f32, thick: f32, c: Color)
 
 pub fn circle(x: f32, y: f32, r: f32, c: Color) {
     unsafe { ffi::DrawCircleV(v(x, y), r, c) }
+}
+
+/// A regular polygon of `sides` around `(x, y)`, `r` to its corners, turned by `deg`.
+pub fn poly(x: f32, y: f32, sides: i32, r: f32, deg: f32, c: Color) {
+    unsafe { ffi::DrawPoly(v(x, y), sides, r, deg, c) }
+}
+
+/// `ring` with straight edges: the band between two regular polygons of
+/// `sides`, `r0` and `r1` to their corners and turned by `deg` as `poly`
+/// is, from `a0` to `a1` degrees (0 is right, clockwise on screen).
+#[allow(clippy::too_many_arguments)]
+pub fn poly_ring(x: f32, y: f32, sides: i32, r0: f32, r1: f32, deg: f32, a0: f32, a1: f32, c: Color) {
+    if a1 <= a0 || sides < 3 || c.a == 0 {
+        return;
+    }
+    let step = 360.0 / sides as f32;
+    let half = (step / 2.0).to_radians().cos();
+    let at = |a: f32, r: f32| {
+        let local = (a - deg).rem_euclid(step) - step / 2.0;
+        let k = r * half / local.to_radians().cos();
+        let t = a.to_radians();
+        (x + t.cos() * k, y + t.sin() * k)
+    };
+    // Cut at the corners, so every piece is a straight quad.
+    let mut cuts = vec![a0];
+    let mut v = deg + ((a0 - deg) / step).floor() * step + step;
+    while v < a1 {
+        if v > a0 {
+            cuts.push(v);
+        }
+        v += step;
+    }
+    cuts.push(a1);
+    for w in cuts.windows(2) {
+        let (p0, p1, q0, q1) = (at(w[0], r1), at(w[1], r1), at(w[0], r0), at(w[1], r0));
+        tri(p0, p1, q1, c);
+        tri(p0, q1, q0, c);
+    }
 }
 
 /// A ring between two radii, from `a0` to `a1` degrees (0 is right, clockwise on screen).
@@ -238,7 +280,11 @@ impl Fonts {
 
     /// The font for `size` canvas pixels holding `s`'s characters, as far as it can this frame.
     fn get(&mut self, size: f32, s: &str) -> Font {
-        let px = ((size * self.px / 2.0).round() as i32 * 2).clamp(8, 240);
+        // Sizes snap to steps of about 12%, so text that grows or shrinks
+        // in an animation reuses a few atlases instead of rasterizing one
+        // for every size it passes through; DrawTextEx scales the rest.
+        let want = (size * self.px).max(1.0);
+        let px = (2f32.powf((want.log2() * 6.0).round() / 6.0).round() as i32).clamp(8, 240);
         let a =
             self.atlases.entry(px).or_insert_with(|| Atlas { chars: (32..127).collect(), font: None, dirty: false });
         for ch in s.chars() {

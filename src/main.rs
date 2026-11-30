@@ -10,9 +10,11 @@
 //! - `OVEREATEN_AUTOPILOT=1`: the visitor eats by itself.
 //! - `OVEREATEN_UNLOCK=1`: every room and hero open.
 //! - `OVEREATEN_STATS=1`: start with the stats panel shown (Y toggles it).
+//! - `OVEREATEN_THREADS=N`: worker threads for skinning (3, or 1 for serial).
+//! - `OVEREATEN_BENCH=skin`: compare serial and parallel skinning, then exit.
 //! - `OVEREATEN_CAPTURE=FILE.png` with `OVEREATEN_SCENE` (`title`, `heroes`,
 //!   `levels`, `dining`, `danger`, `result`, `album`, `card`, `icon`),
-//!   `OVEREATEN_LEVEL` (1–8), `OVEREATEN_HERO` (1–4) and `OVEREATEN_AT`
+//!   `OVEREATEN_LEVEL` (1–8), `OVEREATEN_HERO` (1–6) and `OVEREATEN_AT`
 //!   (seconds into the meal): render one frame to a PNG and exit.
 
 mod app;
@@ -28,6 +30,7 @@ mod input;
 mod level;
 mod m3;
 mod mesh;
+mod prof;
 mod render;
 mod rules;
 mod save;
@@ -61,13 +64,15 @@ fn main() {
         println!("overeaten {version}");
         return;
     }
+    dev_env();
     let capture = std::env::var("OVEREATEN_CAPTURE").ok();
+    let skin_bench = std::env::var("OVEREATEN_BENCH").is_ok_and(|value| value == "skin");
     let asked = env_size("OVEREATEN_WINDOW");
     let mut flags = F::FLAG_VSYNC_HINT as u32;
     if !KMS {
         flags |= F::FLAG_MSAA_4X_HINT as u32 | F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
     }
-    if capture.is_some() {
+    if capture.is_some() || skin_bench {
         flags |= F::FLAG_WINDOW_HIDDEN as u32;
     }
     unsafe {
@@ -92,8 +97,10 @@ fn main() {
         // raylib's one batch buffer is rewritten at every flush; on Panfrost
         // rewriting a buffer the frame still uses stalls the CPU. Many
         // buffers in rotation keep each flush on a fresh one (gizlet/little-prince).
-        let batch = Box::leak(Box::new(ffi::rlLoadRenderBatch(48, 1024)));
+        let buffers = env_num("OVEREATEN_BATCH").unwrap_or(48).max(1);
+        let batch = Box::leak(Box::new(ffi::rlLoadRenderBatch(buffers, 1024)));
         ffi::rlSetRenderBatchActive(batch);
+        prof::set_batch(batch);
         ffi::SetExitKey(0);
         ffi::SetTargetFPS(60);
         if !KMS {
@@ -101,12 +108,13 @@ fn main() {
         }
     }
     // Sound is a bonus: a device without audio still plays.
-    let audio = capture.is_none()
+    let audio = capture.is_none() && !skin_bench
         && std::env::var("OVEREATEN_MUTE").map_or(true, |v| v != "1")
         && unsafe {
             ffi::InitAudioDevice();
             ffi::IsAudioDeviceReady()
         };
+    hero::start_threads();
     if let Err(e) = assets::load(audio) {
         eprintln!("overeaten: {e}");
         unsafe { ffi::CloseWindow() };
@@ -122,13 +130,35 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if skin_bench {
+        let mut figures: Vec<_> = app.heroes.iter_mut().chain(app.chef.iter_mut()).collect();
+        hero::bench(&mut figures, env_num::<usize>("OVEREATEN_BENCH_FRAMES").unwrap_or(600).max(1));
+        drop(app);
+        unsafe { ffi::CloseWindow() };
+        return;
+    }
     app.autopilot = std::env::var("OVEREATEN_AUTOPILOT").is_ok_and(|v| v == "1");
     let mut frames_left = capture.as_ref().map(|_| setup_capture(&mut app, &controls));
+    // Straight into a room, for measuring on the device.
+    if let (None, Some(l)) = (&capture, env_num::<usize>("OVEREATEN_PLAY")) {
+        app.level_sel = l.clamp(1, rules::LEVELS.len()) - 1;
+        app.level_pos = app.level_sel as f32;
+        if let Some(h) = env_num::<usize>("OVEREATEN_HERO") {
+            app.hero_sel = h.clamp(1, rules::HEROES.len()) - 1;
+        }
+        app.start_meal();
+    }
+    let quit_after: Option<f64> = env_num("OVEREATEN_SECONDS");
+    prof::enable_from_env();
 
     let start = unsafe { ffi::GetTime() };
     while !unsafe { ffi::WindowShouldClose() } {
+        prof::start_frame();
         let dt = if capture.is_some() { 1.0 / 60.0 } else { unsafe { ffi::GetFrameTime() }.min(0.1) };
         let now = unsafe { ffi::GetTime() } - start;
+        if quit_after.is_some_and(|s| now >= s) {
+            break;
+        }
         controls.poll(dt, now);
         // Leave the meal waiting while the window is in the background.
         let focused = KMS || capture.is_some() || unsafe { ffi::IsWindowFocused() };
@@ -139,6 +169,7 @@ fn main() {
             app.update(dt, &controls);
         }
         app.prepare();
+        prof::mark("update");
         let view = gfx::begin_frame();
         let shake = app.fx_offset();
         unsafe {
@@ -148,12 +179,22 @@ fn main() {
         }
         screens::backdrop(&app);
         unsafe { ffi::EndMode2D() };
-        screens::draw3d(&app, view);
+        prof::mark("backdrop");
+        if !prof::skip("3d") {
+            screens::draw3d(&app, view);
+        }
+        prof::mark("3d");
         unsafe { ffi::BeginMode2D(gfx::camera(view, shake)) };
         screens::draw(&app);
         unsafe { ffi::EndMode2D() };
-        gfx::letterbox(view, gfx::rgb(0x14141C));
+        if !screens::full_bleed(&app) {
+            unsafe { ffi::BeginMode2D(gfx::camera(view, (0.0, 0.0))) };
+            gfx::letterbox(gfx::rgb(0x14141C));
+            unsafe { ffi::EndMode2D() };
+        }
+        prof::mark("2d");
         app.gl.end_frame();
+        let counted = app.gl.last.get();
         if let (Some(path), Some(n)) = (&capture, &mut frames_left) {
             *n -= 1;
             if *n == 0 {
@@ -170,7 +211,10 @@ fn main() {
             }
         }
         unsafe { ffi::EndDrawing() };
+        prof::end_frame(counted.draws, counted.tris);
     }
+    drop(app);
+    screens::unload_view_target();
     unsafe { ffi::CloseWindow() };
 }
 
@@ -209,10 +253,13 @@ fn setup_capture(app: &mut App, c: &input::Controls) -> u32 {
             }
         }
         "icon" => app.icon = true,
-        "dining" | "danger" | "result" => {
+        "dining" | "danger" | "pause" | "result" => {
             app.go(Screen::Levels);
             app.start_meal();
             app.fast_forward(if scene == "result" { f32::MAX } else { at }, c);
+            if scene == "pause" {
+                app.paused = Some(0);
+            }
             if scene == "danger" {
                 if let Some(r) = &mut app.round {
                     r.fullness = rules::RULES.red_line + 9.0;
@@ -231,4 +278,19 @@ fn setup_capture(app: &mut App, c: &input::Controls) -> u32 {
     }
     // A few frames for fades and text atlases to settle.
     40
+}
+
+/// Reads `OVEREATEN_*` settings from `dev.env` in the save folder, one
+/// `NAME=VALUE` a line: on the handheld the launcher starts the game without
+/// a shell to set them in.
+fn dev_env() {
+    let Some(dir) = std::env::var_os("GIZLET_SAVE_DIR") else { return };
+    let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join("dev.env")) else { return };
+    for line in text.lines() {
+        if let Some((k, v)) = line.trim().split_once('=') {
+            if k.starts_with("OVEREATEN_") {
+                std::env::set_var(k, v);
+            }
+        }
+    }
 }

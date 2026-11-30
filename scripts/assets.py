@@ -53,8 +53,8 @@ KAYKIT = {
 PROPS = {
     "restaurant": [
         "plate", "chair_stool", "pillar_A", "kitchencounter_straight_A_backsplash",
-        "kitchencounter_straight_decorated", "kitchencounter_sink_backsplash", "stove_multi_decorated",
-        "extractorhood", "fridge_A_decorated", "shelf_papertowel_decorated", "dishrack_plates",
+        "kitchencounter_sink_backsplash", "stove_multi",
+        "extractorhood", "fridge_A", "shelf_papertowel_decorated", "dishrack_plates",
         "jar_A_medium", "jar_B_small", "jar_C_large", "menu", "table_round_A_small", "chair_A",
         "kitchentable_A", "crate", "bowl_small", "kitchencabinet",
     ],
@@ -73,9 +73,17 @@ HEROES = {
                "addons/kaykit_character_pack_adventures"),
     "Mage": ("KayKit-Character-Pack-Adventures-1.0", "672074b73ba276876a19e8816ecdc5241817ab47",
              "addons/kaykit_character_pack_adventures"),
+    "Rogue": ("KayKit-Character-Pack-Adventures-1.0", "672074b73ba276876a19e8816ecdc5241817ab47",
+              "addons/kaykit_character_pack_adventures"),
+    "Barbarian": ("KayKit-Character-Pack-Adventures-1.0", "672074b73ba276876a19e8816ecdc5241817ab47",
+                  "addons/kaykit_character_pack_adventures"),
     "Skeleton_Minion": ("KayKit-Character-Pack-Skeletons-1.0", "15b62b9bad122f72926c10fb14d622c73819fa54",
                         "addons/kaykit_character_pack_skeletons"),
 }
+
+# The sushi chef: a KayKit character without the parts named here, wearing a
+# hat made in code, as (name in the game, hero it is made from, parts left out).
+CHEF = ("Chef", "Barbarian", ["Barbarian_Hat", "Barbarian_Cape"])
 
 # The clips the game plays; everything else is left out of the baked files.
 ANIMS = [
@@ -95,14 +103,6 @@ POLY = [
     ("salmon_roll", "IFy5J2ypXo", "Quaternius", "6176076f-af4c-477e-944c-7e0edb35483d"),
     ("dango", "c4iK3MOB3A", "Quaternius", "080178d0-b264-453e-b217-e5c29a15de92"),
     ("soy", "t3mJ20Q4YH", "Kenney", "1d9a7303-2313-4257-bfff-ca64afb79d37"),
-]
-
-# Animated characters from Poly Pizza (all CC0 1.0), copied whole: the chef is
-# Quaternius's "Man" in a hat made in code.
-POLY_HEROES = [
-    ("Chef", "HMnuH5geEG", "Quaternius", "3746be88-6799-4817-929b-6bc067c47caa"),
-    ("Woman", "QeIc9Mzjzs", "Quaternius", "f3ef54fe-e8db-4ac3-9e1b-d3dca2398dcf"),
-    ("Student", "DgOCW9ZCRJ", "Quaternius", "1a8a9d55-9aa9-43c4-a031-d926e251d80a"),
 ]
 
 # ambientCG materials (CC0 1.0), as (name in the game, asset id).
@@ -134,8 +134,6 @@ def sources():
         out.append((f"heroes/{repo}-LICENSE.txt", f"{base}/LICENSE.txt"))
     for name, _page, _who, fid in POLY:
         out.append((f"poly/{name}.glb", f"https://static.poly.pizza/{fid}.glb"))
-    for name, _page, _who, fid in POLY_HEROES:
-        out.append((f"poly-heroes/{name}.glb", f"https://static.poly.pizza/{fid}.glb"))
     for name, aid in MATERIALS:
         out.append((f"ambientcg/{aid}.zip", f"https://ambientcg.com/get?file={aid}_1K-JPG.zip"))
     return sorted(set(out))
@@ -352,11 +350,21 @@ def shrink(src, dst, size):
 
 # ---- Characters ----------------------------------------------------------
 
-def strip_glb(src, dst, keep):
+def strip_glb(src, dst, keep, drop=()):
     """Writes `src` without the animations not named in `keep`, dropping the
-    data only they used."""
+    data only they used, and without the meshes of the nodes named in `drop`."""
     g = Gltf(src)
     j = json.loads(json.dumps(g.j))
+    for n in j["nodes"]:
+        if n.get("name") in drop:
+            n.pop("mesh", None)
+            n.pop("skin", None)
+    used = sorted({n["mesh"] for n in j["nodes"] if "mesh" in n})
+    mesh_map = {old: new for new, old in enumerate(used)}
+    j["meshes"] = [j["meshes"][old] for old in used]
+    for n in j["nodes"]:
+        if "mesh" in n:
+            n["mesh"] = mesh_map[n["mesh"]]
     names = [a.get("name") for a in j.get("animations", [])]
     j["animations"] = [a for a in j.get("animations", []) if a.get("name") in keep]
     missing = [k for k in keep if k not in names]
@@ -468,10 +476,8 @@ def bake():
     for name, (repo, *_rest) in HEROES.items():
         strip_glb(SRC / "heroes" / f"{name}.glb", OUT / "heroes" / f"{name}.glb", ANIMS)
         shutil.copyfile(SRC / "heroes" / f"{repo}-LICENSE.txt", lic / f"{repo}-LICENSE.txt")
-
-    for name, _page, _who, _fid in POLY_HEROES:
-        shutil.copyfile(SRC / "poly-heroes" / f"{name}.glb", OUT / "heroes" / f"{name}.glb")
-        print(f"copied assets/heroes/{name}.glb")
+    chef, base, drop = CHEF
+    strip_glb(SRC / "heroes" / f"{base}.glb", OUT / "heroes" / f"{chef}.glb", ANIMS, drop)
 
     for name, aid in MATERIALS:
         with zipfile.ZipFile(SRC / "ambientcg" / f"{aid}.zip") as z:
@@ -492,10 +498,11 @@ def bake():
     for name, (repo, sha, _f) in HEROES.items():
         lines.append(f"| {name} (hero) | Kay Lousberg (KayKit) | "
                      f"[{repo}](https://github.com/KayKit-Game-Assets/{repo}/tree/{sha}) |")
+    repo, sha, _f = HEROES[CHEF[1]]
+    lines.append(f"| {CHEF[0]} (the sushi chef, from {CHEF[1]}) | Kay Lousberg (KayKit) | "
+                 f"[{repo}](https://github.com/KayKit-Game-Assets/{repo}/tree/{sha}) |")
     for name, page, who, _fid in POLY:
         lines.append(f"| {name} | {who} | [Poly Pizza](https://poly.pizza/m/{page}) |")
-    for name, page, who, _fid in POLY_HEROES:
-        lines.append(f"| {name} (character) | {who} | [Poly Pizza](https://poly.pizza/m/{page}) |")
     for name, aid in MATERIALS:
         lines.append(f"| {name} texture | ambientCG | [{aid}](https://ambientcg.com/view?id={aid}) |")
     (lic / "CREDITS.md").write_text("\n".join(lines) + "\n")

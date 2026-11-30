@@ -29,6 +29,7 @@ fn stadium(b: &crate::level::Belt) -> Stadium {
 }
 
 const WHITE: Color = rgb(0xFFFFFF);
+const LIGHT_CELL: f32 = 0.5;
 
 /// Places a model from the pack: on `at`, turned by `yaw`, scaled.
 fn put(batch: &mut Batch, a: &Assets, name: &str, at: V3, yaw: f32, s: f32, tint: Color) {
@@ -102,12 +103,14 @@ impl Scene {
                 if ponds.iter().any(|p| cx > p.0 && cx < p.2 && cz > p.1 && cz < p.3) {
                     continue;
                 }
-                let b = st.get(floor_tex, 4);
                 let t = |x: f32, z: f32| (x / tile, z / tile);
-                b.quad(
-                    [v3(x0, 0.0, z1), v3(x1, 0.0, z1), v3(x1, 0.0, z0), v3(x0, 0.0, z0)],
+                let corners = [v3(x0, 0.0, z1), v3(x1, 0.0, z1), v3(x1, 0.0, z0), v3(x0, 0.0, z0)];
+                let (cols, rows) = Builder::grid_size(&corners, LIGHT_CELL);
+                st.get(floor_tex, (cols + 1) * (rows + 1)).quad_grid(
+                    corners,
                     [t(x0, z1), t(x1, z1), t(x1, z0), t(x0, z0)],
                     WHITE,
+                    LIGHT_CELL,
                 );
             }
         }
@@ -220,7 +223,11 @@ impl Scene {
         }
         // Light: daylight, or lanterns at night.
         let mut lighting = Lighting::day();
-        let mut clear = rgb(0x2A2026);
+        // A bright, warm room: lifted shadows and more light from the sky.
+        lighting.sun = rgb(0xFFF4E2);
+        lighting.shade = rgb(0xBCAFB8);
+        lighting.sky = rgb(0x45403A);
+        let mut clear = rgb(0x8CC266);
         if l.dark > 0.0 {
             let k = 1.0 - l.dark * 0.82;
             lighting.sun = scaled(rgb(0xB8C4FF), k);
@@ -275,6 +282,10 @@ impl Scene {
                 let mut bb = Builder::default();
                 s.band(&mut bb, rim, rim + 0.1, y, Color { r: 22, g: 14, b: 20, a: 120 }, 1.0);
                 s.band(&mut bb, rim + 0.1, rim + 0.3, y, Color { r: 22, g: 14, b: 20, a: 45 }, 1.0);
+                if b.ring {
+                    s.band(&mut bb, -rim - 0.1, -rim, y, Color { r: 22, g: 14, b: 20, a: 120 }, 1.0);
+                    s.band(&mut bb, -rim - 0.3, -rim - 0.1, y, Color { r: 22, g: 14, b: 20, a: 45 }, 1.0);
+                }
                 bb.upload(false)
             })
             .collect();
@@ -319,8 +330,8 @@ impl Scene {
         let hat = {
             let mut b = Builder::default();
             let white = rgb(0xFBFAF6);
-            b.cylinder(v3(0.0, 0.0, 0.0), 0.1, 0.12, 16, white, white);
-            b.cylinder(v3(0.0, 0.1, 0.0), 0.14, 0.1, 16, white, white);
+            b.cylinder(v3(0.0, 0.0, 0.0), 0.27, 0.16, 20, white, white);
+            b.cylinder(v3(0.0, 0.15, 0.0), 0.33, 0.2, 20, white, white);
             b.upload(false)
         };
         Scene {
@@ -347,11 +358,17 @@ impl Scene {
         let (x0, z0, x1, z1) = (ROOM.0 / 100.0, ROOM.1 / 100.0, ROOM.2 / 100.0, ROOM.3 / 100.0);
         let h = 3.0;
         let cream = rgb(0xF6EAD6);
-        let b = st.get(plaster, 64);
         // The kitchen wall and the side walls, seen from inside.
-        b.quad([v3(x0, 0.0, z0), v3(x1, 0.0, z0), v3(x1, h, z0), v3(x0, h, z0)], [(x0 / 2.0, 0.0), (x1 / 2.0, 0.0), (x1 / 2.0, h / 2.0), (x0 / 2.0, h / 2.0)], cream);
-        b.quad([v3(x0, 0.0, z1), v3(x0, 0.0, z0), v3(x0, h, z0), v3(x0, h, z1)], [(z1 / 2.0, 0.0), (z0 / 2.0, 0.0), (z0 / 2.0, h / 2.0), (z1 / 2.0, h / 2.0)], cream);
-        b.quad([v3(x1, 0.0, z0), v3(x1, 0.0, z1), v3(x1, h, z1), v3(x1, h, z0)], [(z0 / 2.0, 0.0), (z1 / 2.0, 0.0), (z1 / 2.0, h / 2.0), (z0 / 2.0, h / 2.0)], cream);
+        let walls = [
+            ([v3(x0, 0.0, z0), v3(x1, 0.0, z0), v3(x1, h, z0), v3(x0, h, z0)], x0, x1),
+            ([v3(x0, 0.0, z1), v3(x0, 0.0, z0), v3(x0, h, z0), v3(x0, h, z1)], z1, z0),
+            ([v3(x1, 0.0, z0), v3(x1, 0.0, z1), v3(x1, h, z1), v3(x1, h, z0)], z0, z1),
+        ];
+        for (corners, start, end) in walls {
+            let (cols, rows) = Builder::grid_size(&corners, LIGHT_CELL);
+            let uv = [(start / 2.0, 0.0), (end / 2.0, 0.0), (end / 2.0, h / 2.0), (start / 2.0, h / 2.0)];
+            st.get(plaster, (cols + 1) * (rows + 1)).quad_grid(corners, uv, cream, LIGHT_CELL);
+        }
         // Wood below, and a top beam.
         let wb = st.get(wood, 400);
         let trim = rgb(0xA8754E);
@@ -387,9 +404,82 @@ impl Scene {
         // Shelves, pictures and lamps along the walls.
         put(st, a, "pictureframe_large_A", v3(x0 + 0.06, 1.85, z0 + 2.0), FRAC_PI_2, 0.8, WHITE);
         put(st, a, "pictureframe_medium", v3(x1 - 0.06, 1.85, z0 + 2.0), -FRAC_PI_2, 0.8, WHITE);
-        put(st, a, "lamp_standing", v3(x0 + 0.35, 0.0, z1 - 0.35), 0.0, 0.7, WHITE);
-        put(st, a, "lamp_standing", v3(x1 - 0.35, 0.0, z1 - 0.35), 0.0, 0.7, WHITE);
+        if !crate::prof::skip("outside") {
+            Self::outside(st, plaster, wood);
+        }
     }
+
+    /// The shop as a building on its street: thick walls with caps, a low
+    /// front wall with the door, and paving, lawns, trees and planters
+    /// round it, so a window of any shape is filled.
+    fn outside(st: &mut Batch, plaster: usize, wood: usize) {
+        let (x0, z0, x1, z1) = (ROOM.0 / 100.0, ROOM.1 / 100.0, ROOM.2 / 100.0, ROOM.3 / 100.0);
+        let (h, t) = (3.0, 0.32);
+        let brick = rgb(0xD9906A);
+        let cap = rgb(0x7A4A33);
+        let b = st.get(plaster, 96);
+        b.cuboid(v3(x0 - t, 0.0, z0 - t), v3(x1 + t, h, z0 - 0.01), brick, 1.5, false);
+        b.cuboid(v3(x0 - t, 0.0, z0 - 0.01), v3(x0 - 0.01, h, z1 + t), brick, 1.5, false);
+        b.cuboid(v3(x1 + 0.01, 0.0, z0 - 0.01), v3(x1 + t, h, z1 + t), brick, 1.5, false);
+        // The front wall is low, with the door in the middle.
+        let (door0, door1, low) = (6.7, 8.3, 0.55);
+        b.cuboid(v3(x0 - 0.01, 0.0, z1), v3(door0, low, z1 + t), brick, 1.5, false);
+        b.cuboid(v3(door1, 0.0, z1), v3(x1 + 0.01, low, z1 + t), brick, 1.5, false);
+        let c = st.get(wood, 96);
+        let e = 0.05;
+        c.cuboid(v3(x0 - t - e, h, z0 - t - e), v3(x1 + t + e, h + 0.14, z0 + 0.02), cap, 1.0, true);
+        c.cuboid(v3(x0 - t - e, h, z0 - t - e), v3(x0 + 0.02, h + 0.14, z1 + t + e), cap, 1.0, true);
+        c.cuboid(v3(x1 - 0.02, h, z0 - t - e), v3(x1 + t + e, h + 0.14, z1 + t + e), cap, 1.0, true);
+        c.cuboid(v3(x0 - t - e, low, z1 - e), v3(door0, low + 0.1, z1 + t + e), cap, 1.0, true);
+        c.cuboid(v3(door1, low, z1 - e), v3(x1 + t + e, low + 0.1, z1 + t + e), cap, 1.0, true);
+        // A doormat in the doorway.
+        st.get(PLAIN, 24).cuboid(v3(door0 + 0.2, 0.0, z1 - 0.2), v3(door1 - 0.2, 0.012, z1 + t + 0.3), rgb(0xB5473A), 1.0, false);
+
+        // Paving round the shop, lawn beyond.
+        let pave = st.get(plaster, 8);
+        let (px0, pz0, px1, pz1) = (x0 - 2.6, z0 - 2.6, x1 + 2.6, z1 + 2.2);
+        let tile = 1.1;
+        let uv = |x: f32, z: f32| (x / tile, z / tile);
+        pave.quad(
+            [v3(px0, -0.015, pz1), v3(px1, -0.015, pz1), v3(px1, -0.015, pz0), v3(px0, -0.015, pz0)],
+            [uv(px0, pz1), uv(px1, pz1), uv(px1, pz0), uv(px0, pz0)],
+            rgb(0xE6DDCF),
+        );
+        let g = st.get(PLAIN, 8);
+        let (gx0, gz0, gx1, gz1) = (-30.0, -20.0, 45.0, 40.0);
+        g.quad(
+            [v3(gx0, -0.03, gz1), v3(gx1, -0.03, gz1), v3(gx1, -0.03, gz0), v3(gx0, -0.03, gz0)],
+            [(0.0, 0.0); 4],
+            rgb(0x8CC266),
+        );
+        // Planters with hedges along the sides and the front.
+        let planter = |st: &mut Batch, x: f32, z: f32, w: f32, d: f32| {
+            st.get(wood, 48).cuboid(v3(x - w / 2.0, 0.0, z - d / 2.0), v3(x + w / 2.0, 0.42, z + d / 2.0), rgb(0x9C6640), 1.0, false);
+            let hb = st.get(PLAIN, 48);
+            hb.cuboid(v3(x - w / 2.0 + 0.06, 0.42, z - d / 2.0 + 0.06), v3(x + w / 2.0 - 0.06, 0.72, z + d / 2.0 - 0.06), rgb(0x5E9E46), 1.0, false);
+            hb.cuboid(v3(x - w / 2.0 + 0.16, 0.72, z - d / 2.0 + 0.16), v3(x + w / 2.0 - 0.16, 0.86, z + d / 2.0 - 0.16), rgb(0x76B65A), 1.0, false);
+        };
+        for k in 0..4 {
+            let z = z0 + 1.4 + k as f32 * 2.6;
+            planter(st, x0 - 1.3, z, 0.9, 1.6);
+            planter(st, x1 + 1.3, z, 0.9, 1.6);
+        }
+        for x in [x0 + 1.2, x0 + 3.6, x1 - 3.6, x1 - 1.2] {
+            planter(st, x, z1 + 1.1, 1.8, 0.7);
+        }
+        // Round trees on the lawns.
+        let trees = [(-1.6, 0.8), (-2.2, 4.6), (-1.4, 8.4), (-3.0, 11.0), (16.6, 1.2), (17.2, 5.0), (16.4, 8.8), (18.0, 11.4), (-4.4, 2.6), (19.2, 3.4), (-4.6, 7.0), (19.4, 7.6)];
+        for (i, (x, z)) in trees.iter().enumerate() {
+            let s = 0.85 + (i as f32 * 1.7).sin().abs() * 0.35;
+            let tb = st.get(PLAIN, 400);
+            tb.cylinder(v3(*x, 0.0, *z), 0.14 * s, 1.0 * s, 8, rgb(0x7A5236), rgb(0x7A5236));
+            let greens = [rgb(0x4F8F3E), rgb(0x5FA348), rgb(0x73B957)];
+            for (k, (r, y, hh)) in [(0.95, 0.9, 0.55), (0.75, 1.45, 0.45), (0.45, 1.9, 0.35)].iter().enumerate() {
+                tb.cylinder(v3(*x, y * s, *z), r * s, hh * s, 9, greens[k], greens[(k + 1).min(2)]);
+            }
+        }
+    }
+
 
     fn deck(st: &mut Batch, a: &Assets, _l: &Layout) {
         let (x0, z0, x1, z1) = (WALK.0 / 100.0 - 0.3, ROOM.1 / 100.0, WALK.2 / 100.0 + 0.3, WALK.3 / 100.0 + 0.3);
@@ -428,15 +518,15 @@ impl Scene {
         let s = 0.72;
         let z = 0.02 + 1.0 * s;
         let row = [
-            "fridge_A_decorated",
-            "kitchencounter_straight_decorated",
-            "stove_multi_decorated",
+            "fridge_A",
+            "kitchencounter_straight_A_backsplash",
+            "stove_multi",
             "kitchencounter_sink_backsplash",
             "kitchencounter_straight_A_backsplash",
-            "kitchencounter_straight_decorated",
-            "stove_multi_decorated",
             "kitchencounter_straight_A_backsplash",
-            "fridge_A_decorated",
+            "stove_multi",
+            "kitchencounter_straight_A_backsplash",
+            "fridge_A",
         ];
         let x0 = ROOM.0 / 100.0 + 0.85;
         let step = (ROOM.2 - ROOM.0) / 100.0 / row.len() as f32 * 0.985;
@@ -452,6 +542,9 @@ impl Scene {
     }
 
     fn counter(st: &mut Batch, a: &Assets, b: &crate::level::Belt, wood: usize) {
+        if b.ring {
+            return Self::ring_counter(st, a, b, wood);
+        }
         let s = stadium(b);
         let f = b.floor / 100.0;
         let top = b.top() / 100.0;
@@ -500,11 +593,48 @@ impl Scene {
         }
     }
 
+    /// A counter running round the room: a band with the belt in the middle,
+    /// its kitchen face outside and the guests' face inside, soy dishes and
+    /// tea bowls set along the guests' edge.
+    fn ring_counter(st: &mut Batch, a: &Assets, b: &crate::level::Belt, wood: usize) {
+        let s = stadium(b);
+        let f = b.floor / 100.0;
+        let top = b.top() / 100.0;
+        let (bw, rim) = (BELT_W / 100.0, RIM / 100.0);
+        let (body, kick, tan, edge) = (rgb(0xC08A5E), rgb(0x5B3A29), rgb(0xE2B98E), rgb(0x7A4B31));
+        let cb = st.get(wood, 4000);
+        s.wall(cb, rim, f, top, body, true, 0.8);
+        s.wall(cb, rim + 0.02, f, f + 0.08, kick, true, 0.8);
+        s.wall(cb, -rim, f, top, body, false, 0.8);
+        s.wall(cb, -rim - 0.02, f, f + 0.08, kick, false, 0.8);
+        s.band(cb, bw + 0.02, rim, top, tan, 0.8);
+        s.band(cb, -rim, -bw - 0.02, top, tan, 0.8);
+        s.wall(cb, rim, top - 0.04, top + 0.01, edge, true, 0.8);
+        s.wall(cb, -rim, top - 0.04, top + 0.01, edge, false, 0.8);
+        let sb = st.get(a.made.steel, 3000);
+        s.band(sb, bw, bw + 0.025, top + 0.012, WHITE, 0.5);
+        s.band(sb, -bw - 0.025, -bw, top + 0.012, WHITE, 0.5);
+        s.wall(sb, bw + 0.025, top - 0.01, top + 0.012, WHITE, false, 0.5);
+        s.wall(sb, -bw - 0.025, top - 0.01, top + 0.012, WHITE, true, 0.5);
+        let p = s.perimeter();
+        let n = (p / 0.85).floor().max(1.0) as i32;
+        for k in 0..n {
+            let (q, nrm) = s.at(k as f32 * p / n as f32, -(rim - 0.09));
+            let at = q + v3(0.0, top, 0.0);
+            let yaw = nrm.x.atan2(nrm.z);
+            if k % 2 == 0 {
+                put(st, a, "soy", at, yaw, 1.0, WHITE);
+            } else {
+                put(st, a, "bowl_small", at, yaw, 0.16, WHITE);
+            }
+        }
+    }
+
     /// The camera for a room, leaning a little toward `focus`.
     fn camera_for(_l: &Layout, focus: V2) -> Camera {
         let fx = (focus.x / 100.0 - 7.5) * 0.18;
         let fz = (focus.y / 100.0 - 5.6) * 0.1;
-        Camera { eye: v3(7.5 + fx, 9.6, 13.9 + fz), target: v3(7.5 + fx, 0.0, 5.25 + fz), fovy: 42f32.to_radians() }
+        Camera { eye: v3(7.5 + fx, 10.75, 15.3 + fz), target: v3(7.5 + fx, 0.0, 5.6 + fz), fovy: 42f32.to_radians() }
     }
 
     /// Moves the camera and the deck for this frame.
@@ -545,13 +675,21 @@ impl Scene {
     pub fn draw(&self, gl: &Gl, r: &Round, hero: &Hero, chef: Option<&Hero>, t: f32) {
         let a = assets::get();
         let mut light = self.lighting;
+        if crate::prof::skip("lights") {
+            light.lights = [(v3(0.0, 0.0, 0.0), 0.0, rgb(0)); crate::render::LIGHTS];
+        }
         if r.layout.dark > 0.0 {
             let p = w(r.player.pos, r.layout.floor_at(r.player.pos) + 150.0);
             light.add_light(self.root.point(p), 2.6, rgb(0xFFC27A));
         }
         gl.light(&light, self.cam.eye);
-        self.draw_statics(gl);
+        if !crate::prof::skip("room") {
+            self.draw_statics(gl);
+        }
         render::blend_alpha(|| {
+            if crate::prof::skip("shadows") {
+                return;
+            }
             for &m in &self.shade {
                 gl.draw(m, None, &self.root, &Look::default());
             }
@@ -586,7 +724,7 @@ impl Scene {
         }
         // Plates.
         let reach = r.reachable();
-        for (i, p) in r.plates.iter().enumerate() {
+        for (i, p) in r.plates.iter().enumerate().filter(|_| !crate::prof::skip("plates")) {
             let b = &r.layout.belts[p.belt];
             let (at, n) = b.point(p.s);
             let tangent = V2::new(-n.y, n.x) * b.dir;
@@ -619,14 +757,17 @@ impl Scene {
             ..Look::default()
         };
         render::blend_alpha(|| gl.shadow(self.root.point(feet), 0.42, 0.32, 0.9));
-        hero.draw(gl, &m, &look, Some(1.6));
+        hero.draw(gl, &m, &look, (!crate::prof::skip("outline")).then_some(1.6));
         // A chef works inside each belt and reaches out as a plate goes on.
-        if let Some(c) = chef {
+        if let Some(c) = chef.filter(|_| !crate::prof::skip("chef")) {
             for b in &r.layout.belts {
-                let feet = w(V2::new(b.cx, b.cy), b.floor);
+                // In a loop round the room the chef stands in the kitchen,
+                // behind the far straight.
+                let at = if b.ring { V2::new(b.cx, b.cy - b.r - RIM - 55.0) } else { V2::new(b.cx, b.cy) };
+                let feet = w(at, b.floor);
                 let cm = c.place(feet, 0.0, 1.62).then(&self.root);
                 c.draw(gl, &cm, &Look { rim: 0.4, ..Look::default() }, None);
-                let hat = M4::translate(feet + v3(0.0, 1.54, 0.0)).then(&self.root);
+                let hat = M4::translate(feet + v3(0.0, 1.47, 0.0)).then(&self.root);
                 gl.draw(self.hat, None, &hat, &Look::default());
             }
         }
@@ -643,12 +784,14 @@ impl Scene {
         if r.layout.dark > 0.0 {
             let view = self.cam.view();
             let flicker = 0.9 + 0.1 * (t * 9.0).sin() * (t * 5.3).cos();
+            let mut discs = Vec::with_capacity(r.layout.lamps.len() * 2);
             for lamp in &r.layout.lamps {
                 let p = self.root.point(w(V2::new(lamp.x, lamp.y), 182.0));
                 let a = (200.0 * flicker * r.layout.dark.max(0.5)) as u8;
-                gl.halo(&view, p, 1.3, Color { r: 255, g: 176, b: 96, a });
-                gl.halo(&view, p, 0.45, Color { r: 255, g: 236, b: 200, a });
+                discs.push((p, 1.3, Color { r: 255, g: 176, b: 96, a }));
+                discs.push((p, 0.45, Color { r: 255, g: 236, b: 200, a }));
             }
+            gl.halos(&view, &discs);
         }
         // What the mage sees coming.
         if hd.foresight {
