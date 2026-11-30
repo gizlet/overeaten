@@ -358,6 +358,29 @@ impl Goal {
             Goal::GoldenAny(n) => if zh { format!("吃到 {n} 盘金盘") } else { format!("Eat {n} golden plates") },
         }
     }
+
+    /// How far a counted goal has got, such as plates eaten against a
+    /// limit, for checking during the meal. `None` for goals that do not count.
+    pub fn tally_text(&self, t: &Tally, lang: Lang) -> Option<String> {
+        let plates = |n: u32| if lang == Lang::Zh { format!("{}/{n} 盘", t.plates) } else { format!("{}/{n} plates", t.plates) };
+        match *self {
+            Goal::Efficiency { plates: n, .. } | Goal::Precision { plates: n, .. } => Some(plates(n)),
+            Goal::Score(_)
+            | Goal::Collect
+            | Goal::Golden { .. }
+            | Goal::NoRepeat { .. }
+            | Goal::Plates(_)
+            | Goal::Kinds(_)
+            | Goal::Colors
+            | Goal::Combo(_)
+            | Goal::Zones
+            | Goal::GoldenAny(_) => {
+                let (now, target) = self.progress(t);
+                Some(format!("{:.0}/{target:.0}", now.min(target).floor()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Whether two goals cannot both be met in one meal.

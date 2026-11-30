@@ -463,7 +463,7 @@ impl App {
             .iter()
             .filter(|p| p.leaving == 0.0)
             .map(|p| {
-                let total = RULES.laps * r.layout.belts[p.belt].perimeter();
+                let total = r.return_travel(p);
                 (p.id, p.dish, ((total - p.travelled) / total.max(1.0)).clamp(0.0, 1.0), r.visible(p))
             })
             .collect();
