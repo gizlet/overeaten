@@ -127,7 +127,7 @@ Progress is stored in `GIZLET_SAVE_DIR/progress.txt` as plain lines (`card`, `st
 | L1 / R1 | Album books | |
 | Start | | Pause, settle up, give up |
 | Select | 中文/English | |
-| Select + Start, held 2 s | Quit (handled by Gizlet OS) | Quit |
+| FN | Quit (handled by Gizlet OS) | Quit |
 
 ## The screen at 640×480
 
