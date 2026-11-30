@@ -1,14 +1,14 @@
 //! Drawing on a 640×480 canvas scaled to the window, and text from atlases
-//! that hold only the characters each size has drawn.
+//! that hold only the characters each size has drawn, each rasterized once.
 //!
 //! Everything is drawn in canvas pixels inside a `Camera2D` that scales and
 //! letterboxes the canvas, so the R36S's panel draws it 1:1 and a desktop
 //! window draws it larger and still sharp. Text atlases are rasterized at the
 //! window's pixel size for each text size, so letters stay crisp too.
 
-use raylib_sys::{self as ffi, Camera2D, Color, Font, Rectangle, Vector2};
+use raylib_sys::{self as ffi, Camera2D, Color, Font, GlyphInfo, Image, Rectangle, Texture2D, Vector2};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 
 pub const W: f32 = 640.0;
@@ -80,7 +80,7 @@ fn surface() -> (f32, f32, f32) {
     }
 }
 
-/// Computes this frame's view and rebuilds text atlases that gained characters.
+/// Computes this frame's view and releases text textures from the previous frame.
 pub fn begin_frame() -> View {
     let (sw, sh, dpi) = surface();
     let zoom = (sw / W).min(sh / H).max(0.05);
@@ -229,83 +229,186 @@ pub enum Align {
     Right,
 }
 
+/// Clear pixels round each glyph in an atlas, so filtering never reaches a neighbour.
+const PAD: i32 = 2;
+
+/// The glyphs one pixel size has drawn, packed in rows on one texture.
+///
+/// Each glyph is rasterized once on demand for this size. The texture is
+/// uploaded again when glyphs are added.
 struct Atlas {
-    chars: BTreeSet<i32>,
-    font: Option<Font>,
-    dirty: bool,
+    px: i32,
+    width: i32,
+    height: i32,
+    /// Grey and alpha for each pixel, as raylib's own font atlases hold them.
+    pixels: Vec<u8>,
+    recs: Vec<Rectangle>,
+    glyphs: Vec<GlyphInfo>,
+    /// Characters asked for so far, including any the font lacks.
+    asked: HashSet<char>,
+    /// The row being filled: where its next glyph goes, its top and its height so far.
+    row: (i32, i32, i32),
+    texture: Option<Texture2D>,
+    /// Whether glyphs were added since the texture was uploaded.
+    stale: bool,
+}
+
+impl Atlas {
+    fn new(px: i32) -> Atlas {
+        Atlas {
+            px,
+            width: (((px + 2 * PAD) * 8) as u32).next_power_of_two().clamp(64, 2048) as i32,
+            height: 0,
+            pixels: Vec::new(),
+            recs: Vec::new(),
+            glyphs: Vec::new(),
+            asked: HashSet::new(),
+            row: (0, 0, 0),
+            texture: None,
+            stale: false,
+        }
+    }
+
+    /// Rasterizes the characters of `s` it has not been asked for before.
+    fn add(&mut self, s: &str) {
+        let new: Vec<i32> = s.chars().filter(|&c| self.asked.insert(c)).map(|c| c as i32).collect();
+        if new.is_empty() {
+            return;
+        }
+        let mut found = 0;
+        unsafe {
+            let glyphs = ffi::LoadFontData(
+                FONT.as_ptr(),
+                FONT.len() as i32,
+                self.px,
+                new.as_ptr(),
+                new.len() as i32,
+                ffi::FontType::FONT_DEFAULT as i32,
+                &mut found,
+            );
+            if !glyphs.is_null() {
+                for g in std::slice::from_raw_parts(glyphs, found.max(0) as usize) {
+                    self.place(g);
+                }
+                ffi::UnloadFontData(glyphs, found);
+            }
+        }
+        // raylib draws a character the font lacks as '?'.
+        if (found.max(0) as usize) < new.len() {
+            self.add("?");
+        }
+    }
+
+    /// Copies a rasterized glyph into the next free place, growing the atlas downwards.
+    fn place(&mut self, g: &GlyphInfo) {
+        let (w, h) = (g.image.width.max(0), g.image.height.max(0));
+        if self.row.0 > 0 && self.row.0 + w + 2 * PAD > self.width {
+            self.row = (0, self.row.1 + self.row.2, 0);
+        }
+        let bottom = self.row.1 + h + 2 * PAD;
+        if bottom > self.height {
+            let mut height = self.height.max(16);
+            while height < bottom {
+                height *= 2;
+            }
+            let added = ((height - self.height) * self.width) as usize;
+            self.pixels.extend([255u8, 0].repeat(added));
+            self.height = height;
+        }
+        let (x0, y0) = (self.row.0 + PAD, self.row.1 + PAD);
+        if !g.image.data.is_null() && w > 0 {
+            let src = unsafe { std::slice::from_raw_parts(g.image.data as *const u8, (w * h) as usize) };
+            for (y, line) in src.chunks_exact(w as usize).enumerate() {
+                let at = ((y0 as usize + y) * self.width as usize + x0 as usize) * 2;
+                for (x, &alpha) in line.iter().enumerate() {
+                    self.pixels[at + x * 2 + 1] = alpha;
+                }
+            }
+        }
+        self.recs.push(Rectangle { x: x0 as f32, y: y0 as f32, width: w as f32, height: h as f32 });
+        let image = Image { data: std::ptr::null_mut(), width: 0, height: 0, mipmaps: 0, format: 0 };
+        self.glyphs.push(GlyphInfo { image, ..*g });
+        self.row.0 += w + 2 * PAD;
+        self.row.2 = self.row.2.max(h + 2 * PAD);
+        self.stale = true;
+    }
+
+    /// Uploads the glyphs so far. Returns the texture this replaces.
+    fn upload(&mut self) -> Option<Texture2D> {
+        if self.glyphs.is_empty() {
+            return None;
+        }
+        let image = Image {
+            data: self.pixels.as_mut_ptr().cast(),
+            width: self.width,
+            height: self.height,
+            mipmaps: 1,
+            format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA as i32,
+        };
+        let texture = unsafe { ffi::LoadTextureFromImage(image) };
+        unsafe { ffi::SetTextureFilter(texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32) };
+        self.stale = false;
+        self.texture.replace(texture)
+    }
+
+    /// The atlas as a raylib font, valid until glyphs are next added.
+    fn font(&self) -> Font {
+        Font {
+            baseSize: self.px,
+            glyphCount: self.glyphs.len() as i32,
+            glyphPadding: PAD,
+            texture: self.texture.unwrap_or_default(),
+            recs: self.recs.as_ptr().cast_mut(),
+            glyphs: self.glyphs.as_ptr().cast_mut(),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Fonts {
     px: f32,
     atlases: HashMap<i32, Atlas>,
-}
-
-fn load(px: i32, chars: &BTreeSet<i32>) -> Font {
-    let cps: Vec<i32> = chars.iter().copied().collect();
-    unsafe {
-        let f = ffi::LoadFontFromMemory(
-            c".otf".as_ptr(),
-            FONT.as_ptr(),
-            FONT.len() as i32,
-            px,
-            cps.as_ptr(),
-            cps.len() as i32,
-        );
-        ffi::SetTextureFilter(f.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
-        f
-    }
+    /// Textures replaced this frame, which its batch may still draw with.
+    retired: Vec<Texture2D>,
 }
 
 impl Fonts {
     fn frame(&mut self, px: f32) {
+        for t in self.retired.drain(..) {
+            unsafe { ffi::UnloadTexture(t) };
+        }
         if (px - self.px).abs() > 1e-3 {
             for (_, a) in self.atlases.drain() {
-                if let Some(f) = a.font {
-                    unsafe { ffi::UnloadFont(f) };
+                if let Some(t) = a.texture {
+                    unsafe { ffi::UnloadTexture(t) };
                 }
             }
             self.px = px;
         }
-        for (&size, a) in self.atlases.iter_mut() {
-            if a.dirty {
-                if let Some(f) = a.font.take() {
-                    unsafe { ffi::UnloadFont(f) };
-                }
-                a.font = Some(load(size, &a.chars));
-                a.dirty = false;
-            }
-        }
     }
 
-    /// The font for `size` canvas pixels holding `s`'s characters, as far as it can this frame.
-    fn get(&mut self, size: f32, s: &str) -> Font {
+    /// The font for `size` canvas pixels holding `s`'s characters. Measuring
+    /// needs only the glyphs' metrics, so the texture is brought up to date
+    /// only to `draw`.
+    fn get(&mut self, size: f32, s: &str, draw: bool) -> Font {
         // Sizes snap to steps of about 12%, so text that grows or shrinks
         // in an animation reuses a few atlases instead of rasterizing one
         // for every size it passes through; DrawTextEx scales the rest.
         let want = (size * self.px).max(1.0);
         let px = (2f32.powf((want.log2() * 6.0).round() / 6.0).round() as i32).clamp(8, 240);
-        let a =
-            self.atlases.entry(px).or_insert_with(|| Atlas { chars: (32..127).collect(), font: None, dirty: false });
-        for ch in s.chars() {
-            if a.chars.insert(ch as i32) {
-                a.dirty = true;
-            }
+        let a = self.atlases.entry(px).or_insert_with(|| Atlas::new(px));
+        a.add(s);
+        if a.texture.is_none() || (draw && a.stale) {
+            self.retired.extend(a.upload());
         }
-        // A new atlas loads at once; one that gained characters is rebuilt
-        // next frame, since this frame's batch may still use its texture.
-        if a.font.is_none() {
-            a.font = Some(load(px, &a.chars));
-            a.dirty = false;
-        }
-        a.font.unwrap()
+        a.font()
     }
 }
 
 pub fn measure(s: &str, size: f32) -> f32 {
     let Ok(c) = CString::new(s) else { return 0.0 };
     FONTS.with(|f| {
-        let font = f.borrow_mut().get(size, s);
+        let font = f.borrow_mut().get(size, s, false);
         unsafe { ffi::MeasureTextEx(font, c.as_ptr(), size, 0.0).x }
     })
 }
@@ -314,7 +417,7 @@ pub fn measure(s: &str, size: f32) -> f32 {
 pub fn text(s: &str, x: f32, y: f32, size: f32, color: Color, align: Align) -> f32 {
     let Ok(c) = CString::new(s) else { return 0.0 };
     FONTS.with(|f| {
-        let font = f.borrow_mut().get(size, s);
+        let font = f.borrow_mut().get(size, s, true);
         unsafe {
             let w = ffi::MeasureTextEx(font, c.as_ptr(), size, 0.0).x;
             let x = match align {
