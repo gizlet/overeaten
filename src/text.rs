@@ -60,7 +60,7 @@ pub const PAUSED: Text = Text::new("暂停", "Paused");
 pub const CONTINUE: Text = Text::new("继续吃", "Keep eating");
 pub const SETTLE: Text = Text::new("结账离开", "Settle up and leave");
 pub const LEAVE: Text = Text::new("放弃这顿", "Give up this meal");
-pub const QUIT_HINT: Text = Text::new("按住 Select + Start 两秒退出游戏", "Hold Select + Start for 2 s to quit");
+pub const QUIT_HINT: Text = Text::new("按 FN 退出游戏", "Press FN to quit");
 
 pub const NEW_CARDS: Text = Text::new("新卡片", "New cards");
 pub const NO_NEW_CARDS: Text = Text::new("这顿没有新卡片", "No new cards this time");
