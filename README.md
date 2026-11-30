@@ -104,11 +104,11 @@ Install Python 3.11 or newer, [zig](https://ziglang.org), and the Rust `aarch64-
 
 ```sh
 GIZLET_RAYLIB_LIB=/path/to/folder/with/libraylib.so scripts/package.sh
-scp dist/io.gizlet.overeaten-0.2.3-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
-ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.3-aarch64-unknown-linux-gnu-lite.gzl
+scp dist/io.gizlet.overeaten-0.2.4-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
+ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.4-aarch64-unknown-linux-gnu-lite.gzl
 ```
 
-Hold Select + Start for two seconds to quit. On the handheld, the 3D scene renders once at 480×360 and scales up while the HUD keeps its native resolution. The room geometry is batched by texture, point lights are evaluated per vertex, and lantern halos share a batch. Rayon workers calculate character poses and skinning in parallel, then the main thread uploads them to alternating GPU buffers. Press Y to see frame times and geometry counts.
+Hold Select + Start for two seconds to quit. On the handheld, the 3D scene renders once at 480×360 and scales up while the HUD keeps its native resolution. The room geometry is batched by texture, point lights are evaluated per vertex, and lantern halos share a batch. Rayon workers calculate character poses and skinning in parallel, then the main thread uploads them to alternating GPU buffers. Text atlases rasterize only the new glyphs a screen or banner needs at each size. Press Y to see frame times and geometry counts.
 
 ## Release
 
