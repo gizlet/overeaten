@@ -7,17 +7,56 @@ use crate::game::{Outcome, Round};
 use crate::gfx::{self, ease_back, ease_out, fade, mix, rgb, rrect, Align, View};
 use crate::m3::{v3, M4};
 use crate::mesh::Builder;
-use crate::render::{begin3d, end3d, Camera, Lighting, Look};
+use crate::render::{self, begin3d, end3d, Camera, Lighting, Look};
 use crate::rules::*;
-use crate::tasks::{Goal, State};
+use crate::tasks::{Goal, Kind, State};
 use crate::text as tx;
 use crate::ui::{self, pal::*};
-use raylib_sys::{self as ffi, Color, Mesh};
-use std::cell::OnceCell;
+use raylib_sys::{self as ffi, Color, Mesh, Rectangle, RenderTexture2D};
+use std::cell::{Cell, OnceCell};
 use std::f32::consts::PI;
 
 thread_local! {
     static STAGE: OnceCell<Mesh> = const { OnceCell::new() };
+    static VIEW_TARGET: Cell<Option<RenderTexture2D>> = const { Cell::new(None) };
+}
+
+pub fn unload_view_target() {
+    if let Some(target) = VIEW_TARGET.take() {
+        unsafe { ffi::UnloadRenderTexture(target) };
+    }
+}
+
+fn draw_handheld_view(cam: &Camera, dest: Rectangle, clear: Option<Color>, draw: impl FnOnce()) -> bool {
+    const WIDTH: i32 = 480;
+    const HEIGHT: i32 = 360;
+    let target = VIEW_TARGET.with(|slot| {
+        if let Some(target) = slot.get() {
+            return target;
+        }
+        let target = unsafe { ffi::LoadRenderTexture(WIDTH, HEIGHT) };
+        unsafe { ffi::SetTextureFilter(target.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32) };
+        slot.set(Some(target));
+        target
+    });
+    if !unsafe { ffi::IsRenderTextureValid(target) } {
+        return false;
+    }
+    unsafe {
+        ffi::BeginTextureMode(target);
+        ffi::ClearBackground(clear.unwrap_or(Color { r: 0, g: 0, b: 0, a: 0 }));
+    }
+    begin3d(cam, 0, 0, WIDTH, HEIGHT, HEIGHT);
+    draw();
+    end3d(WIDTH, HEIGHT);
+    unsafe {
+        ffi::EndTextureMode();
+        ffi::BeginBlendMode(ffi::BlendMode::BLEND_ALPHA_PREMULTIPLY as i32);
+        let source = Rectangle { x: 0.0, y: 0.0, width: WIDTH as f32, height: -(HEIGHT as f32) };
+        ffi::DrawTexturePro(target.texture, source, dest, gfx::v(0.0, 0.0), 0.0, WHITE);
+        ffi::EndBlendMode();
+    }
+    true
 }
 
 /// The framebuffer rectangle the canvas covers. `View` is in drawing units:
@@ -63,16 +102,33 @@ pub fn draw3d(app: &App, view: View) {
         return;
     }
     let (x, y, w, h, fw, fh) = canvas_rect(view, app.fx_offset());
+    let scale = fw as f32 / unsafe { ffi::GetScreenWidth() }.max(1) as f32;
+    let dest = Rectangle { x: x as f32 / scale, y: y as f32 / scale, width: w as f32 / scale, height: h as f32 / scale };
     match app.screen {
         Screen::Title | Screen::Levels | Screen::Dining | Screen::Result => {
             let (Some(sc), Some(r)) = (&app.scene, &app.round) else { return };
-            begin3d(&sc.cam, x, y, w, h, fh);
-            sc.draw(&app.gl, r, &app.heroes[r.hero], app.chef.as_ref(), app.t);
+            let draw = || sc.draw(&app.gl, r, &app.heroes[r.hero], app.chef.as_ref(), app.t);
+            if cfg!(feature = "gizlet-os") && draw_handheld_view(&sc.cam, dest, Some(sc.clear), draw) {
+                return;
+            }
+            render::begin3d_wide(&sc.cam, x, y, w, h, fw, fh);
+            draw();
             end3d(fw, fh);
         }
         Screen::Heroes => {
             let cam = hero_cam();
+            if cfg!(feature = "gizlet-os") && draw_handheld_view(&cam, dest, None, || draw_hero_stage(app, &cam)) {
+                return;
+            }
             begin3d(&cam, x, y, w, h, fh);
+            draw_hero_stage(app, &cam);
+            end3d(fw, fh);
+        }
+        Screen::Album => {}
+    }
+}
+
+fn draw_hero_stage(app: &App, cam: &Camera) {
             let mut light = Lighting::day();
             light.sun_dir = v3(-0.3, 0.8, 0.6).norm();
             let sel = app.hero_pos;
@@ -103,10 +159,6 @@ pub fn draw3d(app: &App, view: View) {
                 };
                 app.heroes[i].draw(&app.gl, &m, &look, if chosen { Some(2.0) } else { None });
             }
-            end3d(fw, fh);
-        }
-        Screen::Album => {}
-    }
 }
 
 pub fn draw(app: &App) {
@@ -123,11 +175,11 @@ pub fn draw(app: &App) {
         Screen::Album => album(app),
     }
     app.fx.draw_banner();
-    if app.stats_on {
+    if app.stats_on && !crate::prof::skip("stats") {
         stats(app);
     }
     if app.fade > 0.0 {
-        gfx::rect(0.0, 0.0, gfx::W, gfx::H, fade(INK, app.fade * app.fade));
+        cover(fade(INK, app.fade * app.fade));
     }
 }
 
@@ -253,145 +305,203 @@ fn hero_screen_x(i: usize) -> f32 {
 
 // ---- Rooms ----------------------------------------------------------------
 
-fn kind_chip(g: &Goal, x: f32, y: f32, lang: Lang) -> f32 {
-    let k = g.kind();
-    let label = k.name().get(lang);
-    let w = gfx::measure(label, 13.0) + 12.0;
-    rrect(x, y, w, 18.0, 9.0, rgb(k.color()));
-    gfx::text(label, x + w / 2.0, y + 1.0, 13.0, INK, Align::Center);
-    w
+/// Where room `i`'s stop sits on the map: a winding path along the bottom.
+pub fn stop_at(i: usize) -> (f32, f32) {
+    let x = 62.0 + i as f32 * 73.7;
+    let y = if i % 2 == 0 { 418.0 } else { 372.0 };
+    (x, y)
 }
 
+/// The rooms as stops on a path: the hero stands on the chosen one, and a
+/// small ticket over it shows the room, its three tasks and GO.
 fn levels(app: &App) {
-    let lang = app.lang;
-    gfx::grad_h(300.0, 0.0, 340.0, gfx::H, fade(INK, 0.0), fade(INK, 0.55));
-    // Restaurants along the top.
-    let mut x = 16.0;
-    for r in &RESTAURANTS {
-        let label = if r.open { r.name.get(lang).to_string() } else { format!("{} · {}", r.name.get(lang), app.tr(tx::SOON)) };
-        let w = gfx::measure(&label, 16.0) + 24.0;
-        rrect(x, 14.0, w, 28.0, 14.0, if r.open { rgb(r.accent) } else { fade(INK, 0.6) });
-        gfx::text(&label, x + w / 2.0, 18.0, 16.0, if r.open { CREAM } else { fade(CREAM, 0.5) }, Align::Center);
-        x += w + 8.0;
+    let (el, et, er, eb) = gfx::edges();
+    // The room behind, dimmed toward the bottom so the path reads.
+    gfx::grad_v(el, 250.0, er - el, eb - 250.0, fade(INK, 0.0), fade(INK, 0.55));
+    // The path: a road of cream dashes between the stops.
+    for i in 0..LEVELS.len() - 1 {
+        let (x0, y0) = stop_at(i);
+        let (x1, y1) = stop_at(i + 1);
+        gfx::line(x0, y0 + 3.0, x1, y1 + 3.0, 14.0, fade(INK, 0.35));
+        gfx::line(x0, y0, x1, y1, 12.0, rgb(0xF6E7CF));
+        for k in 1..4 {
+            let t = k as f32 / 4.0;
+            gfx::circle(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 2.2, rgb(0xD8B98E));
+        }
     }
-    // The hero eating today.
-    let h = &HEROES[app.hero_sel];
-    if let Some(p) = app.portraits.get(Art::Hero(app.hero_sel)) {
-        rrect(16.0, 50.0, 132.0, 42.0, 21.0, fade(INK, 0.65));
-        gfx::circle(37.0, 71.0, 18.0, rgb(h.accent));
-        cards::blit(p, 14.0, 46.0, 48.0, 44.0, true, WHITE);
-        gfx::text(h.name.get(lang), 62.0, 61.0, 16.0, CREAM, Align::Left);
-    }
-    // Room dots.
+    let accent = rgb(RESTAURANTS[0].accent);
+    let sel = app.level_sel;
     for i in 0..LEVELS.len() {
-        let x = 330.0 + i as f32 * 36.0;
-        let sel = i == app.level_sel;
+        let (x, y) = stop_at(i);
+        let chosen = i == sel;
         let open = app.save.level_open(i);
-        gfx::circle(x + 14.0, 30.0, if sel { 14.0 } else { 11.0 }, if sel { MUSTARD } else if open { fade(CREAM, 0.85) } else { fade(INK, 0.7) });
+        let bounce = if chosen { (app.t * 5.0).sin().abs() * -5.0 } else { 0.0 };
+        let r = if chosen { 25.0 } else { 20.0 };
+        let y = y + bounce;
+        if chosen {
+            gfx::glow(x, y, 46.0, fade(GOLD, 0.5));
+        }
+        gfx::circle(x + 1.5, y + 5.0, r + 3.0, fade(INK, 0.35));
+        gfx::circle(x, y, r + 3.0, WHITE);
+        let face = if !open { rgb(0x8A8494) } else if chosen { rgb(0x4A90C2) } else { accent };
+        gfx::circle(x, y, r, face);
+        // Stripes round the rim, like a sushi plate.
+        for k in 0..12 {
+            let a0 = k as f32 * 30.0;
+            gfx::ring(x, y, r * 0.72, r, a0, a0 + 15.0, fade(WHITE, 0.55));
+        }
+        gfx::circle(x - r * 0.3, y - r * 0.35, r * 0.3, fade(WHITE, 0.3));
         if open {
-            gfx::text(&format!("{}", i + 1), x + 14.0, 21.0, 16.0, INK, Align::Center);
+            sticker_text(&format!("{}", i + 1), x, y - r * 0.62, r * 1.15, WHITE, Align::Center);
         } else {
-            ui::lock(x + 14.0, 30.0, fade(CREAM, 0.6));
+            ui::lock(x, y + 3.0, WHITE);
         }
         let st = app.save.stars_of(i);
-        for s in 0..3 {
-            ui::star(x + 6.0 + s as f32 * 8.0, 50.0, 3.6, if (s as u32) < st { 1.0 } else { 0.0 }, GOLD, fade(INK, 0.6));
+        for k in 0..3 {
+            let sx = x + (k as f32 - 1.0) * 11.0;
+            let sy = y - r - 9.0 + if k == 1 { -3.0 } else { 0.0 };
+            ui::star(sx, sy, 6.0, if (k as u32) < st { 1.0 } else { 0.0 }, GOLD, fade(WHITE, 0.55));
         }
     }
-    // Tickets slide in from the side.
-    for i in 0..LEVELS.len() {
-        let off = i as f32 - app.level_pos;
-        if off.abs() > 1.2 {
-            continue;
-        }
-        ticket(app, i, 330.0 + off * 320.0, 64.0);
+    // The hero on the chosen stop, eased between stops as the choice moves.
+    let lo = app.level_pos.floor().clamp(0.0, (LEVELS.len() - 1) as f32) as usize;
+    let hi = (lo + 1).min(LEVELS.len() - 1);
+    let f = app.level_pos - lo as f32;
+    let (ax, ay) = stop_at(lo);
+    let (bx, by) = stop_at(hi);
+    let (hx, hy) = (ax + (bx - ax) * f, ay + (by - ay) * f - (f * PI).sin() * 26.0);
+    if let Some(p) = app.portraits.get(Art::Hero(app.hero_sel)) {
+        let hop = (app.t * 5.0).sin().abs() * 5.0;
+        gfx::circle(hx, hy - 4.0, 14.0, fade(INK, 0.25));
+        cards::blit(p, hx - 34.0, hy - 80.0 - hop, 68.0, 62.0, true, WHITE);
     }
-    let [a, b, x] = app.labels;
-    let enter = if app.save.level_open(app.level_sel) { app.tr(tx::ENTER) } else { app.tr(tx::ROOM_LOCKED) };
-    ui::prompts(&[(a, enter), (b, app.tr(tx::HERO)), (x, app.tr(tx::ALBUM))], true);
+    level_ticket(app, sel, hx);
+    // Top left: the hero; top right: every star won.
+    if let Some(p) = app.portraits.get(Art::Hero(app.hero_sel)) {
+        let (x, y) = (el + 34.0, et + 32.0);
+        gfx::circle(x + 1.5, y + 4.0, 25.0, fade(INK, 0.3));
+        gfx::circle(x, y, 25.0, WHITE);
+        gfx::circle(x, y, 22.0, rgb(HEROES[app.hero_sel].accent));
+        cards::blit(p, x - 26.0, y - 30.0, 52.0, 48.0, true, WHITE);
+    }
+    let total: u32 = (0..LEVELS.len()).map(|i| app.save.stars_of(i)).sum();
+    let (x, y) = (er - 92.0, et + 14.0);
+    rrect(x + 1.5, y + 4.0, 80.0, 36.0, 18.0, fade(INK, 0.3));
+    rrect(x, y, 80.0, 36.0, 18.0, WHITE);
+    rrect(x + 3.0, y + 3.0, 74.0, 30.0, 15.0, rgb(0xFFF1C9));
+    ui::star(x + 20.0, y + 18.0, 12.0, 1.0, GOLD, GOLD);
+    sticker_text(&format!("{total}"), x + 54.0, y + 4.0, 22.0, rgb(0x5A3A12), Align::Center);
+    let [a, b, _] = app.labels;
+    ui::prompts(&[(a, "GO"), (b, "←")], true);
 }
 
-fn ticket(app: &App, i: usize, x: f32, y: f32) {
-    let lang = app.lang;
+/// The ticket over the chosen stop: the room's picture and name, its tasks
+/// as icons and GO.
+fn level_ticket(app: &App, i: usize, cx: f32) {
     let d = &LEVELS[i];
-    let (w, h) = (296.0, 366.0);
-    rrect(x + 3.0, y + 5.0, w, h, 10.0, fade(INK, 0.4));
-    rrect(x, y, w, h, 10.0, PAPER);
-    // Perforations and the stub.
-    for k in 0..18 {
-        gfx::circle(x + 10.0 + k as f32 * 16.0, y + 58.0, 2.5, fade(INK, 0.25));
-    }
-    gfx::circle(x, y + 58.0, 8.0, fade(INK, 0.6));
-    gfx::circle(x + w, y + 58.0, 8.0, fade(INK, 0.6));
-    rrect(x, y, w, 50.0, 10.0, rgb(RESTAURANTS[0].accent));
-    gfx::text(&tx::fill(app.tr(tx::ROOM), i + 1), x + 14.0, y + 4.0, 14.0, fade(CREAM, 0.9), Align::Left);
-    gfx::text(d.name.get(lang), x + 14.0, y + 19.0, 24.0, CREAM, Align::Left);
-    gfx::text(&format!("{} {}", app.tr(tx::ADMISSION), d.admission), x + w - 14.0, y + 8.0, 15.0, CREAM, Align::Right);
-    gfx::text(&format!("{} {:.0}s", app.tr(tx::CLOSING), d.duration), x + w - 14.0, y + 28.0, 15.0, fade(CREAM, 0.85), Align::Right);
-    let mut yy = y + 68.0;
-    yy += gfx::text_wrapped(d.gimmick.get(lang), x + 14.0, yy, w - 28.0, 15.0, 19.0, fade(INK, 0.8), Align::Left) + 6.0;
-    gfx::text(app.tr(tx::MAIN_TASK), x + 14.0, yy, 14.0, TOMATO, Align::Left);
-    kind_chip(&d.main, x + 16.0 + gfx::measure(app.tr(tx::MAIN_TASK), 14.0) + 6.0, yy, lang);
-    yy += 22.0;
-    yy += gfx::text_wrapped(&d.main.text(lang), x + 14.0, yy, w - 28.0, 18.0, 22.0, INK, Align::Left) + 8.0;
-    gfx::text(&format!("{} ({})", app.tr(tx::SIDE_GOALS), tx::fill(app.tr(tx::EACH_GOAL), RULES.bonus)), x + 14.0, yy, 14.0, TOMATO, Align::Left);
-    yy += 20.0;
-    let goals: Vec<Goal> = if i == app.level_sel { app.ticket_goals.clone() } else { Vec::new() };
-    for g in &goals {
-        let cw = kind_chip(g, x + 14.0, yy, lang);
-        gfx::text_wrapped(&g.text(lang), x + 20.0 + cw, yy, w - 40.0 - cw, 15.0, 18.0, INK, Align::Left);
-        yy += 24.0;
-    }
-    // Today's menu: the six dishes, their points and how filling they are.
-    let my = y + h - 122.0;
-    gfx::text(app.tr(tx::MENU), x + 14.0, my - 2.0, 14.0, TOMATO, Align::Left);
-    for (k, dish) in DISHES[..EVERYDAY].iter().enumerate() {
-        let cx = x + 14.0 + k as f32 * 45.0;
-        if let Some(p) = app.portraits.get(Art::Dish(k)) {
-            cards::blit(p, cx - 2.0, my + 14.0, 44.0, 40.0, true, WHITE);
+    let (w, h) = (250.0, 118.0);
+    let pop = gfx::ease_back((app.screen_t / 0.3).min(1.0));
+    let x = (cx - w / 2.0).clamp(gfx::edges().0 + 10.0, gfx::edges().2 - w - 10.0);
+    let (sx, sy) = stop_at(i);
+    let y = sy.min(stop_at((i + 1).min(LEVELS.len() - 1)).1) - 98.0 - h;
+    let _ = sx;
+    gfx::transformed(cx, y + h, 0.0, pop, pop, || {
+        let (x, y) = (x - cx, -h);
+        rrect(x + 2.0, y + 5.0, w, h, 14.0, fade(INK, 0.35));
+        rrect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 16.0, WHITE);
+        rrect(x, y, w, h, 13.0, rgb(0xFFE3EA));
+        rrect(x + 4.0, y + 4.0, w - 8.0, h - 8.0, 10.0, PAPER);
+        // The notches of a ticket and its pointer down to the stop.
+        gfx::circle(x - 1.0, y + h / 2.0, 7.0, fade(INK, 0.55));
+        gfx::circle(x + w + 1.0, y + h / 2.0, 7.0, fade(INK, 0.55));
+        let px = (cx - (cx - w / 2.0).clamp(gfx::edges().0 + 10.0, gfx::edges().2 - w - 10.0)) + x;
+        gfx::tri((px - 10.0, h + y - 1.0), (px + 10.0, h + y - 1.0), (px, h + y + 12.0), WHITE);
+        // The room's picture.
+        rrect(x + 10.0, y + 10.0, 104.0, 98.0, 9.0, rgb(0xF4D9B8));
+        if let Some(p) = app.portraits.get(Art::Level(i)) {
+            cards::blit(p, x + 10.0, y + 12.0, 104.0, 95.0, true, WHITE);
         }
-        gfx::text(&format!("{}", dish.value), cx + 20.0, my + 50.0, 13.0, INK, Align::Center);
-        gfx::text(&format!("{}%", dish.fullness), cx + 20.0, my + 63.0 - 2.0, 11.0, fade(INK, 0.55), Align::Center);
-    }
-    // Stars and the best score.
-    let by = y + h - 60.0;
-    rrect(x + 10.0, by, w - 20.0, 50.0, 8.0, fade(INK, 0.08));
-    let st = app.save.stars_of(i);
-    for s in 0..3 {
-        ui::star(x + 32.0 + s as f32 * 28.0, by + 25.0, 11.0, if (s as u32) < st { 1.0 } else { 0.0 }, GOLD, fade(INK, 0.25));
-    }
-    let lines = tx::fill(&tx::fill(app.tr(tx::STAR_LINES), d.stars[0]), d.stars[1]);
-    gfx::text(&lines, x + w - 14.0, by + 6.0, 13.0, fade(INK, 0.7), Align::Right);
-    let best = app.save.best_of(i).map_or("—".to_string(), |b| b.to_string());
-    gfx::text(&format!("{} {best}", app.tr(tx::BEST)), x + w - 14.0, by + 24.0, 18.0, INK, Align::Right);
-    if !app.save.level_open(i) {
-        rrect(x, y, w, h, 10.0, fade(INK, 0.55));
-        ui::lock(x + w / 2.0, y + h / 2.0 - 10.0, CREAM);
-        gfx::text(app.tr(tx::ROOM_LOCKED), x + w / 2.0, y + h / 2.0 + 16.0, 18.0, CREAM, Align::Center);
-    }
+        // The room's name, then its tasks.
+        gfx::text(d.name.get(app.lang), x + 124.0, y + 10.0, 16.0, INK, Align::Left);
+        let mut goals: Vec<&Goal> = vec![&d.main];
+        goals.extend(app.ticket_goals.iter());
+        for (k, g) in goals.iter().take(3).enumerate() {
+            let gx = x + 140.0 + k as f32 * 36.0;
+            goal_icon(g, gx, y + 50.0, 12.0, State::Open);
+        }
+        let open = app.save.level_open(i);
+        let (bx, by, bw, bh) = (x + 124.0, y + 74.0, 114.0, 34.0);
+        if open {
+            let pulse = 1.0 + 0.04 * (app.t * 6.0).sin();
+            gfx::transformed(bx + bw / 2.0, by + bh / 2.0, 0.0, pulse, pulse, || {
+                rrect(-bw / 2.0 + 1.0, -bh / 2.0 + 4.0, bw, bh, bh / 2.0, rgb(0x2F7A2F));
+                rrect(-bw / 2.0, -bh / 2.0, bw, bh, bh / 2.0, rgb(0x5BC24A));
+                rrect(-bw / 2.0 + 6.0, -bh / 2.0 + 4.0, bw - 12.0, bh / 2.0 - 4.0, 6.0, fade(WHITE, 0.35));
+                sticker_text("GO", 0.0, -14.0, 24.0, WHITE, Align::Center);
+            });
+        } else {
+            rrect(bx, by, bw, bh, bh / 2.0, rgb(0x8A8494));
+            ui::lock(bx + bw / 2.0, by + bh / 2.0 + 3.0, WHITE);
+        }
+    });
 }
 
 // ---- The meal --------------------------------------------------------------
 
 fn dining(app: &App) {
     let Some(r) = &app.round else { return };
-    hud(app, r);
+    if !crate::prof::skip("hud") {
+        hud(app, r);
+    }
     if let Some(sel) = app.paused {
         pause(app, sel);
     }
 }
 
+/// The food cards in the top left: one for each plate on a belt, oldest
+/// first, its bar running down until the kitchen takes the plate back.
+pub const CARD_W: f32 = 50.0;
+pub const CARD_H: f32 = 64.0;
+pub const FOOD_CARDS: usize = 6;
+
+pub fn card_slot(i: usize) -> f32 {
+    gfx::edges().0 + 12.0 + i as f32 * (CARD_W + 7.0)
+}
+
+/// The radius of the two discs in the bottom left, the belly and the
+/// tasks, and of the money coin beside them.
+const DISC: f32 = 30.0;
+const COIN: f32 = 27.0;
+
+/// Centres of the belly, the task disc and the money coin, bottom left.
+pub fn rings_at() -> [(f32, f32); 3] {
+    let (l, _, _, b) = gfx::edges();
+    let y = b - 48.0;
+    let task = l + 46.0 + 2.0 * DISC + 14.0;
+    [(l + 46.0, y), (task, y), (task + DISC + 22.0 + COIN, y)]
+}
+
+/// Darkens or fades the whole window, past the canvas too.
+fn cover(c: Color) {
+    let (l, t, r, b) = gfx::edges();
+    gfx::rect(l, t, r - l, b - t, c);
+}
+
+pub fn full_bleed(app: &App) -> bool {
+    !app.icon && app.scene.is_some() && matches!(app.screen, Screen::Title | Screen::Levels | Screen::Dining | Screen::Result)
+}
+
 fn hud(app: &App, r: &Round) {
-    let lang = app.lang;
-    let d = r.def();
+    let (el, et, er, eb) = gfx::edges();
     // The danger: red edges and a countdown over the visitor.
     if let Some(t) = r.danger {
         let pulse = 0.5 + 0.5 * (app.t * 2.0 * PI).sin();
         let a = 0.25 + 0.3 * pulse;
-        gfx::grad_v(0.0, 0.0, gfx::W, 60.0, fade(RED, a), fade(RED, 0.0));
-        gfx::grad_v(0.0, gfx::H - 60.0, gfx::W, 60.0, fade(RED, 0.0), fade(RED, a));
-        gfx::grad_h(0.0, 0.0, 60.0, gfx::H, fade(RED, a), fade(RED, 0.0));
-        gfx::grad_h(gfx::W - 60.0, 0.0, 60.0, gfx::H, fade(RED, 0.0), fade(RED, a));
+        let (w, h) = (er - el, eb - et);
+        gfx::grad_v(el, et, w, 60.0, fade(RED, a), fade(RED, 0.0));
+        gfx::grad_v(el, eb - 60.0, w, 60.0, fade(RED, 0.0), fade(RED, a));
+        gfx::grad_h(el, et, 60.0, h, fade(RED, a), fade(RED, 0.0));
+        gfx::grad_h(er - 60.0, et, 60.0, h, fade(RED, 0.0), fade(RED, a));
         let left = (r.hero_def().hospital_s - t).max(0.0);
         let floor = r.layout.floor_at(r.player.pos);
         let (x, y) = app.on_canvas(r.player.pos, floor + 200.0);
@@ -399,145 +509,468 @@ fn hud(app: &App, r: &Round) {
         gfx::ring(x, y, 17.0, 21.0, -90.0, -90.0 + 360.0 * left / r.hero_def().hospital_s, RED);
         gfx::text(&format!("{:.0}", left.ceil()), x, y - 13.0, 24.0, CREAM, Align::Center);
     }
-    // The bubble over the plate in reach.
+    // The plate in reach: just what it is worth.
     if let Some(i) = r.reachable() {
         let p = &r.plates[i];
         let b = &r.layout.belts[p.belt];
         let (x, y) = app.on_canvas(b.point(p.s).0, b.top() + 45.0);
         let seen = r.visible(p);
-        let dish = &DISHES[p.dish];
         let chained = r.last_dish().is_some_and(|l| l != p.dish) && r.combo_left() > 0.0;
         let next = if chained { r.combo + 1 } else { 1 };
-        let label = if seen {
-            format!("{}  +{}", dish.name.get(lang), r.points_of(p.dish, next))
-        } else {
-            app.tr(tx::UNKNOWN).to_string()
-        };
-        let bw = gfx::measure(&label, 16.0) + 22.0;
-        let (bx, by) = ((x - bw / 2.0).clamp(8.0, 632.0 - bw), (y - 36.0).max(70.0));
-        rrect(bx, by, bw, 26.0, 13.0, fade(INK, 0.88));
-        gfx::tri((x - 6.0, by + 25.0), (x + 6.0, by + 25.0), (x, by + 32.0), fade(INK, 0.88));
-        let col = if seen { rgb(dish.hue.plate()) } else { fade(CREAM, 0.6) };
-        gfx::circle(bx + 11.0, by + 13.0, 4.0, col);
-        gfx::text(&label, bx + bw / 2.0 + 4.0, by + 4.0, 16.0, CREAM, Align::Center);
+        let label = if seen { format!("+{}", r.points_of(p.dish, next)) } else { "?".to_string() };
+        let bw = gfx::measure(&label, 18.0) + 30.0;
+        let (bx, by) = ((x - bw / 2.0).clamp(el + 8.0, er - 8.0 - bw), (y - 38.0).max(et + 90.0));
+        rrect(bx, by, bw, 28.0, 14.0, fade(INK, 0.88));
+        gfx::tri((x - 6.0, by + 27.0), (x + 6.0, by + 27.0), (x, by + 34.0), fade(INK, 0.88));
+        let col = if seen { rgb(DISHES[p.dish].hue.plate()) } else { fade(CREAM, 0.6) };
+        gfx::circle(bx + 14.0, by + 14.0, 6.0, col);
+        gfx::text(&label, bx + 24.0, by + 3.0, 18.0, if chained { BLUSH } else { GOLD }, Align::Left);
     }
-    // The mage's foresight.
-    if r.hero_def().foresight {
-        for (bi, b) in r.layout.belts.iter().enumerate() {
-            let (x, y) = app.on_canvas(b.point(b.serve_s()).0, b.top() + 140.0);
-            let label = format!("{}：{}", app.tr(tx::NEXT), DISHES[r.next_dish[bi]].name.get(lang));
-            let w = gfx::measure(&label, 13.0) + 12.0;
-            rrect(x - w / 2.0, y - 10.0, w, 18.0, 9.0, fade(rgb(0x5B3F8C), 0.85));
-            gfx::text(&label, x, y - 8.0, 13.0, CREAM, Align::Center);
-        }
-    }
-
-    // Top left: the room, the task and the side goals.
-    let pw = 290.0;
-    let ph = 76.0 + r.goals.len() as f32 * 20.0;
-    ui::panel(12.0, 12.0, pw, ph);
-    gfx::text(&format!("{} · {}", tx::fill(app.tr(tx::ROOM), r.level + 1), d.name.get(lang)), 24.0, 17.0, 14.0, fade(CREAM, 0.7), Align::Left);
-    let main_ok = match r.main_state {
-        State::Done => Some(true),
-        State::Failed => Some(false),
-        State::Open => None,
-    };
-    ui::mark(32.0, 46.0, 8.0, main_ok);
-    gfx::text_wrapped(&d.main.text(lang), 46.0, 36.0, pw - 44.0, 16.0, 18.0, CREAM, Align::Left);
-    let (now, target) = d.main.progress(&r.tally);
-    let fill = if r.main_state == State::Done { MINT } else { MUSTARD };
-    ui::bar(24.0, 62.0, pw - 80.0, 9.0, now / target.max(1e-3), fill);
-    let prog = match d.main {
-        Goal::Precision { .. } => format!("{:.0}%", r.fullness),
-        Goal::Risk { secs, score } => format!("{:.1}/{secs:.0}s {}/{score}", r.tally.red_secs, r.tally.score),
-        _ => format!("{:.0}/{:.0}", now, target),
-    };
-    gfx::text(&prog, pw + 4.0, 57.0, 14.0, fade(CREAM, 0.9), Align::Right);
-    for (k, g) in r.goals.iter().enumerate() {
-        let y = 80.0 + k as f32 * 20.0;
-        let ok = match r.goal_state[k] {
-            State::Done => Some(true),
-            State::Failed => Some(false),
-            State::Open => None,
-        };
-        ui::mark(30.0, y + 8.0, 6.0, ok);
-        let c = if ok == Some(false) { fade(CREAM, 0.4) } else { fade(CREAM, 0.88) };
-        gfx::text(&g.text(lang), 42.0, y, 14.0, c, Align::Left);
-    }
-
-    // Top right: the clock.
-    let left = r.time_left();
-    let late = left < 15.0;
-    ui::panel(520.0, 12.0, 108.0, 52.0);
-    let k = left / d.duration;
-    gfx::circle(548.0, 38.0, 16.0, fade(INK, 0.6));
-    gfx::ring(548.0, 38.0, 11.0, 16.0, -90.0, -90.0 + 360.0 * k, if late { RED } else { MUSTARD });
-    let secs = left.ceil() as i32;
-    gfx::text(&format!("{}:{:02}", secs / 60, secs % 60), 600.0, 24.0, 24.0, if late { rgb(0xFF8A80) } else { CREAM }, Align::Center);
-    if let Some(g) = r.next_golden() {
-        if matches!(d.main, Goal::Golden { .. }) && g - r.t < 30.0 {
-            rrect(528.0, 70.0, 100.0, 20.0, 10.0, fade(rgb(0xC9971C), 0.9));
-            gfx::text(&tx::fill(app.tr(tx::GOLDEN_IN), format!("{:.0}", (g - r.t).max(0.0))), 578.0, 72.0, 14.0, INK, Align::Center);
-        }
-    }
-
-    // Bottom left: the score and the combo.
-    ui::panel(12.0, 396.0, 200.0, 72.0);
-    let bump = 1.0 + app.bump_score * 0.15;
-    gfx::text(app.tr(tx::SCORE), 24.0, 402.0, 14.0, fade(CREAM, 0.7), Align::Left);
-    gfx::transformed(24.0, 444.0, 0.0, bump, bump, || {
-        gfx::text(&format!("{:.0}", app.shown_score), 0.0, -26.0, 34.0, MUSTARD, Align::Left);
-    });
-    if r.combo >= 2 && r.combo_left() > 0.0 {
-        let m = r.multiplier();
-        gfx::text(&format!("{} {} ×{m:.2}", app.tr(tx::COMBO), r.combo), 200.0, 406.0, 15.0, BLUSH, Align::Right);
-        ui::bar(120.0, 430.0, 80.0, 7.0, r.combo_left() / RULES.combo_window, BLUSH);
-    }
-    gfx::text(&format!("{} {}", r.tally.plates, app.tr(tx::PLATES)), 200.0, 444.0, 14.0, fade(CREAM, 0.75), Align::Right);
-
-    // Bottom right: the stomach.
-    let (gx, gy, gw) = (380.0, 420.0, 230.0);
-    ui::panel(368.0, 396.0, 260.0, 72.0);
-    let scale = |p: f32| gx + gw * (p / 150.0).clamp(0.0, 1.0);
-    gfx::text(app.tr(tx::FULLNESS), gx, 402.0, 14.0, fade(CREAM, 0.7), Align::Left);
-    let shown = app.shown_fullness;
-    gfx::text(&format!("{:.0}%", shown), gx + gw, 400.0, 18.0, if r.danger.is_some() { rgb(0xFF8A80) } else { CREAM }, Align::Right);
-    rrect(gx, gy, gw, 18.0, 9.0, fade(INK, 0.7));
-    rrect(scale(RULES.red_line), gy, gx + gw - scale(RULES.red_line), 18.0, 9.0, fade(RED, 0.45));
-    let col = if shown > RULES.red_line {
-        RED
-    } else if shown > RULES.capacity {
-        rgb(0xFFB45E)
-    } else {
-        mix(MINT, MUSTARD, shown / 100.0)
-    };
-    if shown > 0.5 {
-        rrect(gx, gy, (scale(shown) - gx).max(18.0), 18.0, 9.0, col);
-    }
-    // The plate in reach, as a ghost.
-    if let Some(i) = r.reachable() {
-        let p = &r.plates[i];
-        if r.visible(p) {
-            let add = r.fill_of(p.dish);
-            let over = r.fullness + add > RULES.red_line;
-            let a = 0.4 + 0.2 * (app.t * 6.0).sin();
-            gfx::rect(scale(shown), gy + 3.0, scale(shown + add) - scale(shown), 12.0, fade(if over { RED } else { CREAM }, a));
-        }
-    }
-    gfx::rect(scale(100.0) - 1.0, gy - 3.0, 2.0, 24.0, CREAM);
-    gfx::rect(scale(RULES.red_line) - 1.0, gy - 3.0, 2.0, 24.0, RED);
-    for (p, label) in [(0.0, "0"), (100.0, "100"), (150.0, "150")] {
-        gfx::text(label, scale(p), gy + 22.0, 12.0, fade(CREAM, 0.6), Align::Center);
-    }
+    food_cards(app, r);
+    let [belly_at, task_at, money_at] = rings_at();
+    belly_ring(app, r, belly_at.0, belly_at.1);
+    task_disc(app, r, task_at.0, task_at.1);
+    money(app, r, money_at.0, money_at.1);
+    clock(app, r);
     if r.lean.abs() > 0.05 {
         let dir = if r.lean > 0.0 { "→" } else { "←" };
-        gfx::text_outlined(&format!("{} {}", app.tr(tx::LEAN), dir), 320.0, 92.0, 20.0, rgb(0x9FD8FF), INK, 2.0, Align::Center);
+        let s = 1.0 + 0.1 * (app.t * 8.0).sin();
+        gfx::transformed(320.0, 104.0, 0.0, s, s, || {
+            gfx::text_outlined(dir, 0.0, -22.0, 44.0, rgb(0x9FD8FF), INK, 3.0, Align::Center);
+        });
+    }
+    // Coins fly from the visitor into the money.
+    for c in &app.coins {
+        if c.t < 0.0 {
+            continue;
+        }
+        let k = gfx::ease_out(c.t / crate::app::COIN_S);
+        let x = c.from.0 + (money_at.0 - c.from.0) * k;
+        let y = c.from.1 + (money_at.1 - c.from.1) * k - (k * PI).sin() * 50.0;
+        coin(x, y, 7.0 * (1.0 - 0.3 * k), (c.t * 14.0).sin());
     }
     app.fx.draw_world();
 }
 
+fn food_cards(app: &App, r: &Round) {
+    let top = gfx::edges().1 + 12.0;
+    let reach = r.reachable().map(|i| r.plates[i].id);
+    for c in &app.food {
+        if c.slot >= FOOD_CARDS || c.x.is_nan() {
+            continue;
+        }
+        let age = ((app.t - c.born) / 0.35).clamp(0.0, 1.0);
+        let mut y = top - (1.0 - gfx::ease_back(age)) * 80.0;
+        let mut x = c.x;
+        let (mut a, mut sx, mut grey) = (1.0, 1.0, 0.0);
+        match c.gone {
+            Some((at, eaten)) => {
+                let g = ((app.t - at) / 0.4).clamp(0.0, 1.0);
+                a = 1.0 - g;
+                if eaten {
+                    sx = (1.0 - g * 2.0).abs();
+                    y -= 14.0 * g;
+                } else {
+                    y += 30.0 * g * g;
+                    grey = 1.0;
+                }
+            }
+            None if c.left < 0.25 => {
+                let k = 1.0 - c.left / 0.25;
+                x += (app.t * 40.0).sin() * 1.6 * k;
+            }
+            None => {}
+        }
+        let near = reach == Some(c.id) && c.gone.is_none();
+        if near {
+            y += 6.0;
+            gfx::glow(x + CARD_W / 2.0, y + CARD_H / 2.0, 46.0, fade(GOLD, 0.45));
+        }
+        let golden = c.dish == GOLDEN;
+        let pic = app.portraits.get(Art::Dish(c.dish));
+        gfx::transformed(x + CARD_W / 2.0, y + CARD_H / 2.0, 0.0, sx, 1.0, || {
+            let (x, y, w, h) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W, CARD_H);
+            rrect(x + 2.0, y + 4.0, w, h, 9.0, fade(INK, 0.35 * a));
+            let face = if golden { rgb(0xFFE9A8) } else { PAPER };
+            rrect(x, y, w, h, 9.0, fade(mix(face, rgb(0x9A968E), grey), a));
+            if golden || near {
+                gfx::rrect_lines(x, y, w, h, 9.0, 2.0, fade(if golden { rgb(0xD9A21B) } else { GOLD }, a));
+            }
+            // The time left on the belt.
+            let bar = if c.left > 0.5 { MINT } else if c.left > 0.25 { MUSTARD } else { RED };
+            rrect(x + 5.0, y + 5.0, w - 10.0, 6.0, 3.0, fade(INK, 0.18 * a));
+            if c.gone.is_none() {
+                rrect(x + 5.0, y + 5.0, ((w - 10.0) * c.left).max(6.0), 6.0, 3.0, fade(bar, a));
+            }
+            if c.seen {
+                if let Some(p) = pic {
+                    cards::blit(p, x + 3.0, y + 12.0, w - 6.0, 41.0, true, fade(mix(WHITE, rgb(0x8A8A8A), grey), a));
+                }
+            } else {
+                gfx::text("?", 0.0, y + 18.0, 26.0, fade(INK, 0.5 * a), Align::Center);
+            }
+            // The plate's colour, which is its price.
+            rrect(x + 9.0, y + h - 9.0, w - 18.0, 5.0, 2.5, fade(rgb(DISHES[c.dish].hue.plate()), a));
+        });
+    }
+}
+
+/// The sides of the two discs in the bottom left: cut like the coin, not round.
+const SIDES: i32 = 10;
+/// The band each disc shows its progress in, inside its rim.
+const BAND: (f32, f32) = (DISC - 9.0, DISC - 2.0);
+
+/// A disc in the HUD, like a thick ten-sided token: a shadow, a dark side
+/// under it, a rim, a dark face and the empty band.
+fn disc(x: f32, y: f32) {
+    gfx::poly(x + 1.0, y + 8.0, SIDES, DISC, 0.0, fade(INK, 0.3));
+    let mut k = 5.0;
+    while k > 0.0 {
+        gfx::poly(x, y + k, SIDES, DISC, 0.0, rgb(0x17121F));
+        k -= 1.0;
+    }
+    gfx::poly(x, y, SIDES, DISC, 0.0, rgb(0x221B2E));
+    gfx::poly(x, y, SIDES, DISC - 1.5, 0.0, rgb(0x3B3050));
+    gfx::poly_ring(x, y, SIDES, BAND.0, BAND.1, 0.0, 0.0, 360.0, fade(CREAM, 0.12));
+}
+
+/// Light over a disc once its band is drawn: the band lit from the top left
+/// and shaded to the bottom right, and a lip where the face sinks in.
+fn disc_light(x: f32, y: f32) {
+    let (r0, r1) = BAND;
+    gfx::poly_ring(x, y, SIDES, r0, r1, 0.0, 150.0, 300.0, fade(WHITE, 0.22));
+    gfx::poly_ring(x, y, SIDES, r0, r1, 0.0, 330.0, 480.0, fade(INK, 0.22));
+    gfx::poly_ring(x, y, SIDES, r0 - 1.5, r0, 0.0, 0.0, 360.0, fade(INK, 0.55));
+    gfx::poly_ring(x, y, SIDES, r0 - 4.0, r0 - 1.5, 0.0, 150.0, 300.0, fade(INK, 0.3));
+    gfx::poly_ring(x, y, SIDES, r0 - 3.0, r0 - 1.5, 0.0, 330.0, 480.0, fade(WHITE, 0.1));
+    gfx::circle(x - DISC * 0.6, y - DISC * 0.5, 1.6, fade(WHITE, 0.75));
+}
+
+/// A big chunky number centred on `(x, y)`: white with a thick brown
+/// outline, a pale lower edge that gives it depth, and a drop under it.
+fn bold_number(s: &str, x: f32, y: f32, size: f32, c: Color) {
+    let d = (size * 0.12).max(2.0);
+    let top = y - size * 0.62;
+    let brown = rgb(0x5A2E12);
+    gfx::text_outlined(s, x + 0.8, top + d * 1.1, size, fade(INK, 0.55), fade(INK, 0.55), d, Align::Center);
+    gfx::text_outlined(s, x, top, size, brown, brown, d, Align::Center);
+    gfx::text(s, x, top + size * 0.06, size, mix(c, rgb(0x9C8F86), 0.45), Align::Center);
+    gfx::text(s, x, top, size, c, Align::Center);
+}
+
+/// A bubbly number: a white rim and a dark drop under it, like a sticker.
+fn sticker_text(s: &str, x: f32, y: f32, size: f32, c: Color, align: Align) {
+    let d = (size * 0.09).max(2.0);
+    gfx::text_outlined(s, x + d * 0.4, y + d * 0.9, size, fade(INK, 0.55), fade(INK, 0.55), d + 1.5, align);
+    gfx::text_outlined(s, x, y, size, c, WHITE, d + 1.0, align);
+    gfx::text_outlined(s, x, y, size, c, INK, d * 0.45, align);
+}
+
+/// How full the stomach is: a disc whose band fills green, then orange,
+/// then red and beating past full, with the percentage in the middle.
+fn belly_ring(app: &App, r: &Round, x: f32, y: f32) {
+    let shown = app.shown_fullness;
+    let danger = r.danger.is_some();
+    let over = shown > RULES.capacity;
+    let beat = if danger { 3.0 } else if over { 1.2 } else { 0.0 };
+    let pulse = if beat > 0.0 { (0.5 + 0.5 * (app.t * beat * 2.0 * PI).sin()).powi(2) } else { 0.0 };
+    let (x, y) = if danger { (x + (app.t * 47.0).sin() * 1.5, y + (app.t * 39.0).cos() * 1.2) } else { (x, y) };
+    if over {
+        gfx::glow(x, y, DISC * 2.4, fade(RED, 0.3 + 0.4 * pulse));
+    }
+    disc(x, y);
+    let (r0, r1) = BAND;
+    let arc = |a0: f32, a1: f32, ra: f32, rb: f32, c: Color| gfx::poly_ring(x, y, SIDES, ra, rb, 0.0, a0, a1, c);
+    let k = (shown / RULES.capacity).clamp(0.0, 1.0);
+    let col = if over { mix(RED, rgb(0xFF6B6B), pulse) } else { mix(rgb(0x6BD36B), rgb(0xFF9F43), k * k) };
+    if k > 0.005 {
+        arc(-90.0, -90.0 + 360.0 * k, r0, r1, col);
+    }
+    if over {
+        let e = ((shown - RULES.capacity) / (RULES.red_line - RULES.capacity)).clamp(0.0, 1.0);
+        arc(-90.0, -90.0 + 360.0 * e, r0 - 6.5, r0 - 3.0, rgb(0xFF4D5E));
+    }
+    if let Some(i) = r.reachable() {
+        let p = &r.plates[i];
+        if r.visible(p) {
+            let add = r.fill_of(p.dish);
+            let bad = r.fullness + add > RULES.red_line;
+            let a = 0.35 + 0.25 * (app.t * 6.0).sin();
+            let k1 = ((shown + add) / RULES.capacity).min(1.0);
+            if k1 > k {
+                arc(-90.0 + 360.0 * k, -90.0 + 360.0 * k1, r0, r1, fade(CREAM, a));
+            }
+            if bad {
+                arc(0.0, 360.0, r0 - 6.5, r0 - 3.0, fade(RED, a));
+            }
+        }
+    }
+    disc_light(x, y);
+    let s = 1.0 + 0.14 * pulse;
+    gfx::transformed(x, y, 0.0, s, s, || bold_number(&format!("{:.0}%", shown), 0.0, 0.0, 18.0, WHITE));
+}
+
+/// The meal's tasks as segments of the band: the room's task fills as it
+/// goes and each one done lights up, with how many are done in the middle;
+/// all of them done turns it gold.
+fn task_disc(app: &App, r: &Round, x: f32, y: f32) {
+    let (now, target) = r.def().main.progress(&r.tally);
+    let mut segs = vec![(r.main_state, (now / target.max(1e-3)).clamp(0.0, 1.0))];
+    segs.extend(r.goal_state.iter().map(|s| (*s, 0.0)));
+    let n = segs.len();
+    let done = segs.iter().filter(|s| s.0 == State::Done).count();
+    let all = done == n;
+    let shine = 0.5 + 0.5 * (app.t * 3.0).sin();
+    if all {
+        gfx::glow(x, y, DISC * 2.4, fade(GOLD, 0.3 + 0.3 * shine));
+    }
+    disc(x, y);
+    let span = 360.0 / n as f32;
+    for (i, (st, k)) in segs.iter().enumerate() {
+        let a0 = -90.0 + i as f32 * span + 4.0;
+        let a1 = a0 + span - 8.0;
+        let flash = app.task_flash.get(i).copied().unwrap_or(0.0);
+        let (r0, r1) = (BAND.0 - flash * 2.0, BAND.1 + flash * 3.0);
+        let arc = |b: f32, c: Color| gfx::poly_ring(x, y, SIDES, r0, r1, 0.0, a0, b, c);
+        match st {
+            State::Done => arc(a1, if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.6) } else { MINT }),
+            State::Failed => arc(a1, fade(RED, 0.6)),
+            State::Open if *k > 0.0 => arc(a0 + (a1 - a0) * k, MUSTARD),
+            State::Open => {}
+        }
+        if flash > 0.0 {
+            let m = ((a0 + a1) / 2.0).to_radians();
+            let c = if *st == State::Failed { RED } else { MINT };
+            gfx::glow(x + m.cos() * DISC, y + m.sin() * DISC, 26.0 * flash + 8.0, fade(c, flash * 0.8));
+        }
+    }
+    // The gaps between the tasks, cut through the band.
+    for i in 0..n {
+        let a = -90.0 + i as f32 * span;
+        gfx::poly_ring(x, y, SIDES, BAND.0, BAND.1, 0.0, a - 4.0, a + 4.0, rgb(0x3B3050));
+    }
+    disc_light(x, y);
+    let c = if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.5) } else { WHITE };
+    bold_number(&format!("{done}/{n}"), x, y, 17.0, c);
+}
+
+/// A task's kind as a round sticker of radius `r`: lit while open or done,
+/// grey and crossed out once failed, ticked once done.
+pub fn goal_icon(g: &Goal, x: f32, y: f32, r: f32, st: State) {
+    let kind = g.kind();
+    let failed = st == State::Failed;
+    let base = if failed { rgb(0x8A8494) } else { rgb(kind.color()) };
+    gfx::circle(x + 0.8, y + 1.6, r + 1.6, fade(INK, 0.35));
+    gfx::circle(x, y, r + 1.6, WHITE);
+    gfx::circle(x, y, r, base);
+    gfx::circle(x - r * 0.3, y - r * 0.35, r * 0.35, fade(WHITE, 0.35));
+    let ink = INK;
+    let u = r / 8.0;
+    match kind {
+        Kind::Quantity => {
+            for k in 0..3 {
+                let yy = y + 3.0 * u - k as f32 * 2.6 * u;
+                gfx::rrect(x - 4.5 * u, yy - 1.0 * u, 9.0 * u, 2.2 * u, 1.1 * u, ink);
+            }
+        }
+        Kind::Collect => {
+            for (k, c) in [0xE4572E, 0xFFF4E0, 0xF2B134].iter().enumerate() {
+                let a = (k as f32 * 120.0 - 90.0).to_radians();
+                gfx::circle(x + a.cos() * 3.2 * u, y + a.sin() * 3.2 * u, 2.4 * u, ink);
+                gfx::circle(x + a.cos() * 3.2 * u, y + a.sin() * 3.2 * u, 1.6 * u, rgb(*c));
+            }
+        }
+        Kind::Order => {
+            gfx::line(x - 4.5 * u, y, x + 3.0 * u, y, 1.8 * u, ink);
+            gfx::tri((x + 5.0 * u, y), (x + 1.5 * u, y - 3.2 * u), (x + 1.5 * u, y + 3.2 * u), ink);
+        }
+        Kind::Restraint => {
+            gfx::ring(x, y, 3.6 * u, 5.2 * u, 0.0, 360.0, ink);
+            gfx::line(x - 3.4 * u, y - 3.4 * u, x + 3.4 * u, y + 3.4 * u, 1.6 * u, ink);
+        }
+        Kind::Efficiency => {
+            gfx::tri((x + 1.5 * u, y - 5.5 * u), (x - 3.5 * u, y + 0.8 * u), (x + 0.2 * u, y + 0.8 * u), ink);
+            gfx::tri((x - 1.5 * u, y + 5.5 * u), (x + 3.5 * u, y - 0.8 * u), (x - 0.2 * u, y - 0.8 * u), ink);
+        }
+        Kind::Timing => {
+            gfx::ring(x, y, 3.8 * u, 5.2 * u, 0.0, 360.0, ink);
+            gfx::line(x, y, x, y - 3.2 * u, 1.4 * u, ink);
+            gfx::line(x, y, x + 2.4 * u, y, 1.4 * u, ink);
+        }
+        Kind::Precision => {
+            gfx::ring(x, y, 3.8 * u, 5.2 * u, 0.0, 360.0, ink);
+            gfx::circle(x, y, 1.8 * u, ink);
+        }
+        Kind::Risk => {
+            gfx::circle(x, y + 1.8 * u, 3.4 * u, ink);
+            gfx::tri((x - 3.3 * u, y + 1.2 * u), (x + 3.3 * u, y + 1.2 * u), (x + 0.6 * u, y - 5.8 * u), ink);
+            gfx::circle(x, y + 2.4 * u, 1.6 * u, base);
+        }
+        Kind::Space => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                gfx::rrect(x + dx * 2.6 * u - 2.0 * u, y + dy * 2.6 * u - 2.0 * u, 4.0 * u, 4.0 * u, 1.0 * u, ink);
+            }
+        }
+        Kind::Combo => {
+            gfx::ring(x - 1.8 * u, y, 2.4 * u, 3.8 * u, 0.0, 360.0, ink);
+            gfx::ring(x + 1.8 * u, y, 2.4 * u, 3.8 * u, 0.0, 360.0, ink);
+        }
+    }
+    match st {
+        State::Done => {
+            gfx::circle(x + r * 0.75, y + r * 0.7, r * 0.5, WHITE);
+            gfx::circle(x + r * 0.75, y + r * 0.7, r * 0.38, MINT);
+            gfx::line(x + r * 0.55, y + r * 0.72, x + r * 0.7, y + r * 0.88, 1.6, WHITE);
+            gfx::line(x + r * 0.7, y + r * 0.88, x + r * 0.98, y + r * 0.5, 1.6, WHITE);
+        }
+        State::Failed => {
+            gfx::line(x - r * 0.7, y - r * 0.7, x + r * 0.7, y + r * 0.7, 2.2, RED);
+            gfx::line(x + r * 0.7, y - r * 0.7, x - r * 0.7, y + r * 0.7, 2.2, RED);
+        }
+        State::Open => {}
+    }
+}
+
+/// A thick twelve-sided gold coin of radius `r` at the origin: its edge
+/// below, a rim, a bevel lit from the top left, a sunken face and a shine.
+fn coin_face(r: f32) {
+    let t = (r * 0.2).max(1.5);
+    let mut k = t;
+    while k > 0.0 {
+        gfx::poly(0.0, k, 12, r, 15.0, rgb(0x8E5A08));
+        k -= 1.0;
+    }
+    gfx::poly(0.0, 0.0, 12, r, 15.0, rgb(0xB87C10));
+    gfx::poly(0.0, 0.0, 12, r - 1.6, 15.0, rgb(0xF4B832));
+    let (b0, b1) = (r * 0.74, (r - 1.6) * 0.95);
+    gfx::ring(0.0, 0.0, b0, b1, 150.0, 300.0, fade(rgb(0xFFF0A8), 0.75));
+    gfx::ring(0.0, 0.0, b0, b1, 330.0, 480.0, fade(rgb(0xB9790E), 0.7));
+    gfx::poly(0.0, 0.0, 12, r * 0.75, 15.0, rgb(0xC48612));
+    gfx::poly(0.0, 0.9, 12, r * 0.71, 15.0, rgb(0xFFDB66));
+    gfx::poly(0.0, 0.0, 12, r * 0.69, 15.0, rgb(0xF9C23A));
+    gfx::ring(0.0, 0.0, r * 0.52, r * 0.62, 200.0, 250.0, fade(WHITE, 0.55));
+    gfx::circle(-r * 0.62, -r * 0.5, r * 0.07, fade(WHITE, 0.8));
+}
+
+/// A small gold coin, `spin` from -1 to 1 squashing it as it turns.
+fn coin(x: f32, y: f32, r: f32, spin: f32) {
+    let sx = 0.35 + 0.65 * spin.abs();
+    gfx::transformed(x, y, 0.0, sx, 1.0, || {
+        gfx::circle(1.0, r * 0.35 + 1.5, r, fade(INK, 0.3));
+        coin_face(r);
+    });
+}
+
+/// What the meal has eaten, in money: the amount on a big gold coin, which
+/// glows once it pays back the ticket.
+fn money(app: &App, r: &Round, x: f32, y: f32) {
+    let ticket = r.def().admission as f32;
+    let shown = app.shown_score;
+    let paid = shown >= ticket.max(1.0);
+    let shine = 0.5 + 0.5 * (app.t * 4.0).sin();
+    if paid {
+        let a = 0.25 + 0.15 * shine + app.paid_flash * 0.4;
+        gfx::glow(x, y, COIN * 2.2 + app.paid_flash * 40.0, fade(GOLD, a));
+    }
+    let label = format!("{:.0}", shown);
+    let mut size = 28.0;
+    let w = gfx::measure(&label, size);
+    if w > COIN * 1.35 {
+        size *= COIN * 1.35 / w;
+    }
+    let bump = 1.0 + app.bump_score * 0.12 + app.paid_flash * 0.3;
+    gfx::transformed(x, y, -6.0, bump, bump, || {
+        gfx::circle(1.5, COIN * 0.2 + 5.0, COIN, fade(INK, 0.3));
+        coin_face(COIN);
+        bold_number(&label, 0.0, 0.0, size, WHITE);
+    });
+    // The combo: a flame and its multiplier, burning down, over the coin.
+    if r.combo >= 2 && r.combo_left() > 0.0 {
+        let k = r.combo_left() / RULES.combo_window;
+        let (fx, fy) = (x - 8.0, y - COIN - 18.0);
+        let flick = (app.t * 18.0).sin() * 1.5;
+        gfx::circle(fx, fy + 3.0, 7.0, rgb(0xFF6B2C));
+        gfx::tri((fx - 7.0, fy + 2.0), (fx + 7.0, fy + 2.0), (fx + flick, fy - 13.0), rgb(0xFF6B2C));
+        gfx::circle(fx, fy + 4.5, 4.0, rgb(0xFFD15C));
+        gfx::tri((fx - 4.0, fy + 4.0), (fx + 4.0, fy + 4.0), (fx - flick * 0.6, fy - 5.0), rgb(0xFFD15C));
+        let m = format!("{:.2}", r.multiplier());
+        let s = format!("×{}", m.trim_end_matches('0').trim_end_matches('.'));
+        gfx::text_outlined(&s, fx + 11.0, fy - 10.0, 17.0, BLUSH, INK, 2.0, Align::Left);
+        rrect(fx + 12.0, fy + 9.0, 44.0 * k, 3.0, 1.5, fade(BLUSH, 0.85));
+    }
+}
+
+/// The time left: a chunky steel stopwatch in the bottom right with the
+/// minutes and seconds written across it.
+fn clock(app: &App, r: &Round) {
+    let (_, _, er, eb) = gfx::edges();
+    let (x, y) = (er - 54.0, eb - 50.0);
+    let d = r.def();
+    let left = r.time_left();
+    let late = left < 10.0 && left > 0.0;
+    let tick = if late { (1.0 - left.fract()).powi(3) } else { 0.0 };
+    let s = 1.0 + 0.12 * tick;
+    let rr = 32.0;
+    let (edge, side, dark, light) = (rgb(0x46525F), rgb(0x5C6976), rgb(0x8795A3), rgb(0xB9C5D0));
+    let face = if late { mix(rgb(0xF6F7F9), rgb(0xFFB3B3), tick) } else { rgb(0xF6F7F9) };
+    gfx::transformed(x, y, 0.0, s, s, || {
+        gfx::circle(1.5, 9.0, rr + 3.0, fade(INK, 0.3));
+        // The ring on top, the stem and a button at the side, each with a
+        // darker side under it.
+        let knob = |dy: f32, c: Color, c2: Color| {
+            gfx::ring(0.0, -rr - 12.0 + dy, 4.0, 8.5, 0.0, 360.0, c);
+            gfx::rrect(-5.5, -rr - 6.0 + dy, 11.0, 9.0, 3.0, c);
+            gfx::ring(0.0, -rr - 12.0 + dy, 5.3, 7.3, 0.0, 360.0, c2);
+            gfx::rrect(-3.8, -rr - 4.5 + dy, 7.6, 5.5, 2.0, c2);
+        };
+        knob(2.0, edge, side);
+        knob(0.0, edge, light);
+        for (dy, c, c2) in [(2.0, edge, side), (0.0, edge, light)] {
+            gfx::transformed(0.0, dy, -42.0, 1.0, 1.0, || {
+                gfx::rrect(-7.0, -rr - 8.0, 14.0, 11.0, 3.5, c);
+                gfx::rrect(-5.2, -rr - 6.5, 10.4, 7.5, 2.5, c2);
+            });
+        }
+        // The case: its side, a dark rim, and steel lit from the top left.
+        gfx::circle(0.0, 5.0, rr + 2.0, side);
+        gfx::circle(0.0, 5.0, rr + 2.0, fade(edge, 0.5));
+        gfx::circle(0.0, 0.0, rr + 2.0, edge);
+        gfx::circle(0.0, 0.0, rr, dark);
+        gfx::circle(-2.0, -2.5, rr - 2.5, light);
+        gfx::ring(0.0, 0.0, rr - 5.0, rr - 2.5, 200.0, 320.0, fade(WHITE, 0.55));
+        // The dial, sunk into the case.
+        let fr = rr * 0.74;
+        gfx::circle(0.0, 0.0, fr + 2.0, rgb(0x5E6C7A));
+        gfx::circle(0.0, 0.0, fr, face);
+        gfx::ring(0.0, 0.0, fr - 3.0, fr, 190.0, 350.0, fade(INK, 0.16));
+        for i in 0..12 {
+            let a = (i as f32 * 30.0).to_radians();
+            let (c, s) = (a.cos(), a.sin());
+            gfx::line(c * fr * 0.78, s * fr * 0.78, c * fr * 0.92, s * fr * 0.92, 1.6, rgb(0xAEB8C2));
+        }
+        gfx::ring(0.0, 0.0, fr * 0.55, fr * 0.72, 210.0, 255.0, fade(WHITE, 0.7));
+    });
+    let secs = left.ceil().max(0.0) as i32;
+    let ds = 1.0 + 0.2 * tick;
+    let digits = if late { rgb(0xFF6B6B) } else { WHITE };
+    gfx::transformed(x, y + 6.0, -5.0, ds, ds, || {
+        bold_number(&format!("{:02}:{:02}", secs / 60, secs % 60), 0.0, 0.0, 32.0, digits);
+    });
+    // When the next golden plate comes, if that is the task.
+    if let Some(g) = r.next_golden() {
+        if matches!(d.main, Goal::Golden { .. }) && g - r.t < 30.0 {
+            let (cx, cy) = (x, y - rr - 38.0);
+            let b = 1.0 + 0.15 * (app.t * 6.0).sin().max(0.0);
+            gfx::glow(cx, cy, 26.0, fade(GOLD, 0.35));
+            coin(cx - 10.0, cy, 9.0 * b, 1.0);
+            let secs = format!("{:.0}", (g - r.t).max(0.0).ceil());
+            gfx::text_outlined(&secs, cx + 2.0, cy - 10.0, 18.0, GOLD, INK, 2.0, Align::Left);
+        }
+    }
+}
+
 fn pause(app: &App, sel: usize) {
-    gfx::rect(0.0, 0.0, gfx::W, gfx::H, fade(INK, 0.6));
+    cover(fade(INK, 0.6));
     let items = app.pause_items();
     let h = 90.0 + items.len() as f32 * 40.0;
     ui::panel(170.0, 240.0 - h / 2.0, 300.0, h);
@@ -579,7 +1012,7 @@ pub fn rack_slot(i: usize, n: usize) -> (f32, f32) {
 fn result(app: &App) {
     let Some(s) = &app.summary else { return };
     let lang = app.lang;
-    gfx::rect(0.0, 0.0, gfx::W, gfx::H, fade(INK, 0.45));
+    cover(fade(INK, 0.45));
     // The receipt on the left.
     let (x, y, w, h) = (24.0, 20.0, 290.0, 410.0);
     let slide = ease_out(s.t * 2.5);
@@ -764,7 +1197,7 @@ fn album(app: &App) {
 fn open_card(app: &App, ci: usize, t: f32) {
     let lang = app.lang;
     let k = ease_back((t * 4.0).min(1.0));
-    gfx::rect(0.0, 0.0, gfx::W, gfx::H, fade(rgb(0x14141C), 0.93 * k.min(1.0)));
+    cover(fade(rgb(0x14141C), 0.93 * k.min(1.0)));
     let card = &CARDS[ci];
     let owned = app.save.has(card.id);
     let (w, h) = (216.0, 300.0);
@@ -799,48 +1232,53 @@ fn open_card(app: &App, ci: usize, t: f32) {
 fn stats(app: &App) {
     let s = &app.stats;
     let n = s.now;
-    let (x, y, w) = (12.0, 132.0, 236.0);
-    let r = app.round.as_ref().filter(|_| matches!(app.screen, Screen::Dining | Screen::Result));
-    let h = if r.is_some() { 250.0 } else { 128.0 };
-    rrect(x, y, w, h, 10.0, fade(rgb(0x14131F), 0.86));
+    let r = app.round.as_ref().filter(|_| matches!(app.screen, Screen::Result));
+    // A compact card in the top right, like a video player's stats for nerds.
+    let w = 168.0;
+    let (x, y) = (gfx::edges().2 - w - 10.0, gfx::edges().1 + 10.0);
+    let h = if r.is_some() { 196.0 } else { 104.0 };
+    rrect(x + 1.0, y + 3.0, w, h, 10.0, fade(INK, 0.25));
+    rrect(x, y, w, h, 10.0, fade(rgb(0x14131F), 0.72));
     let ms = s.frame_ms();
     let fps = if ms > 0.0 { 1000.0 / ms } else { 0.0 };
     let line = |i: usize, label: &str, v: String| {
-        let yy = y + 30.0 + i as f32 * 16.0;
-        gfx::text(label, x + 10.0, yy, 13.0, fade(CREAM, 0.65), Align::Left);
-        gfx::text(&v, x + w - 10.0, yy, 13.0, CREAM, Align::Right);
+        let yy = y + 36.0 + i as f32 * 13.0;
+        gfx::text(label, x + 8.0, yy, 10.0, fade(CREAM, 0.6), Align::Left);
+        gfx::text(&v, x + w - 8.0, yy, 10.0, CREAM, Align::Right);
     };
-    gfx::text(&format!("{fps:.0} FPS  {ms:.1} ms"), x + 10.0, y + 7.0, 16.0, if fps >= 45.0 { MINT } else { MUSTARD }, Align::Left);
-    // The frame-time graph.
-    let gx = x + 150.0;
-    for (i, f) in s.frames.iter().rev().take(40).enumerate() {
-        let hh = (f / 40.0 * 18.0).min(18.0);
-        let c = if *f > 22.0 { RED } else { MINT };
-        gfx::rect(gx + 76.0 - i as f32 * 2.0, y + 26.0 - hh, 1.5, hh, fade(c, 0.8));
+    let good = if fps >= 30.0 { MINT } else if fps >= 20.0 { MUSTARD } else { RED };
+    gfx::text(&format!("{fps:.0} FPS"), x + 8.0, y + 6.0, 15.0, good, Align::Left);
+    gfx::text(&format!("{ms:.1} ms"), x + 8.0, y + 22.0, 10.0, fade(CREAM, 0.7), Align::Left);
+    // The frame-time graph: a bar a frame, red past 33 ms.
+    let gx = x + w - 8.0;
+    for (i, f) in s.frames.iter().rev().take(44).enumerate() {
+        let hh = (f / 50.0 * 22.0).clamp(1.0, 22.0);
+        let c = if *f > 33.4 { RED } else if *f > 22.0 { MUSTARD } else { MINT };
+        gfx::rect(gx - 2.0 - i as f32 * 2.0, y + 30.0 - hh, 1.5, hh, fade(c, 0.85));
     }
     let opt = |v: Option<f32>, unit: &str| v.map_or("—".to_string(), |v| format!("{v:.0}{unit}"));
-    line(0, "CPU", format!("{} / {} · {} cores", opt(n.cpu, "%"), opt(n.cpu_self, "%"), n.cores));
-    line(1, "MEM", format!("{} free / {}", opt(n.mem_free_mb, "M"), opt(n.mem_total_mb, "M")));
-    line(2, "APP", opt(n.mem_self_mb, " MB"));
+    line(0, "CPU", format!("{} / {}", opt(n.cpu, "%"), opt(n.cpu_self, "%")));
+    line(1, "MEM", format!("{} · free {}", opt(n.mem_self_mb, "M"), opt(n.mem_free_mb, "M")));
     let c = app.gl.last.get();
     let room = app.scene.as_ref().map_or(0, |s| s.tris);
-    line(3, "GPU", format!("{} draws · {}k tris ({}k room)", c.draws, c.tris / 1000, room / 1000));
+    let _ = room;
+    line(2, "GPU", format!("{} draws · {}k tris", c.draws, c.tris / 1000));
     let gl = match unsafe { ffi::rlGetVersion() } {
         v if v == ffi::rlGlVersion::RL_OPENGL_ES_30 as i32 => "GLES 3",
         v if v == ffi::rlGlVersion::RL_OPENGL_ES_20 as i32 => "GLES 2",
         v if v == ffi::rlGlVersion::RL_OPENGL_33 as i32 => "GL 3.3",
         _ => "GL",
     };
-    line(4, "TEMP/CLK", format!("{} · {} · {gl}", opt(n.temp_c, "°C"), opt(n.mhz, " MHz")));
+    line(3, "SOC", format!("{} · {} · {gl}", opt(n.temp_c, "°C"), opt(n.mhz, "MHz")));
     if let Some(r) = r {
         let hd = r.hero_def();
         let d = r.def();
-        line(6, "ROOM", format!("{} · seed {}", d.id, app.save.meals));
-        line(7, "HERO", format!("{} ×{:.2} stomach", hd.id, hd.stomach));
-        line(8, "DIGEST/WALK", format!("{:.1}%/s · {:.0} cm/s", hd.digest, hd.walk));
-        line(9, "FULL/RED", format!("{:.1}% · {:.1}s/{:.0}s", r.fullness, r.danger.unwrap_or(0.0), hd.hospital_s));
-        line(10, "BELT", format!("{:.0} cm/s · {} plates", RULES.belt_speed, r.plates.len()));
-        line(11, "SCORE", format!("{} + {} bonus · ×{:.2}", r.tally.score, r.bonus, r.multiplier()));
-        line(12, "LEAN/DARK", format!("{:+.2} · {:.1}", r.lean, r.layout.dark));
+        line(4, "ROOM", format!("{} · seed {}", d.id, app.save.meals));
+        line(5, "HERO", format!("{} ×{:.2} stomach", hd.id, hd.stomach));
+        line(6, "DIGEST/WALK", format!("{:.1}%/s · {:.0} cm/s", hd.digest, hd.walk));
+        line(7, "FULL/RED", format!("{:.1}% · {:.1}s/{:.0}s", r.fullness, r.danger.unwrap_or(0.0), hd.hospital_s));
+        line(8, "BELT", format!("{:.0} cm/s · {} plates", RULES.belt_speed, r.plates.len()));
+        line(9, "SCORE", format!("{} + {} bonus · ×{:.2}", r.tally.score, r.bonus, r.multiplier()));
+        line(10, "LEAN/DARK", format!("{:+.2} · {:.1}", r.lean, r.layout.dark));
     }
 }

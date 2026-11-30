@@ -74,6 +74,12 @@ impl Uniforms {
     pub fn f(&self, name: &'static str, v: f32) {
         self.set(name, &v, ffi::ShaderUniformDataType::SHADER_UNIFORM_FLOAT, 1);
     }
+    pub fn i(&self, name: &'static str, v: i32) {
+        let l = self.loc(name);
+        if l >= 0 {
+            unsafe { ffi::SetShaderValue(self.shader, l, (&v as *const i32).cast(), ffi::ShaderUniformDataType::SHADER_UNIFORM_INT as i32) };
+        }
+    }
     pub fn v2(&self, name: &'static str, v: [f32; 2]) {
         self.set(name, v.as_ptr(), ffi::ShaderUniformDataType::SHADER_UNIFORM_VEC2, 1);
     }
@@ -99,23 +105,40 @@ attribute vec4 vertexColor;
 uniform mat4 mvp;
 uniform mat4 matModel;
 uniform vec2 uvShift;
+uniform vec4 lights[6];
+uniform vec3 lightCols[6];
+uniform int lightCount;
 varying vec3 vN;
 varying vec3 vW;
 varying vec2 vUV;
 varying vec4 vC;
+varying vec3 vLight;
 void main() {
     vW = (matModel * vec4(vertexPosition, 1.0)).xyz;
     vN = (matModel * vec4(vertexNormal, 0.0)).xyz;
     vUV = vertexTexCoord + uvShift;
     vC = vertexColor;
+    // Point lights at the vertices: worked out per pixel they cost the
+    // handheld's GPU more than everything else in a lamplit room.
+    vec3 n = normalize(vN);
+    vLight = vec3(0.0);
+    for (int i = 0; i < 6; i++) {
+        if (i >= lightCount) break;
+        vec4 l = lights[i];
+        vec3 d = l.xyz - vW;
+        float dist = length(d);
+        float k = max(0.0, 1.0 - dist / l.w);
+        vLight += lightCols[i] * k * k * 1.7 * (0.45 + 0.55 * max(dot(n, d / max(dist, 0.001)), 0.0));
+    }
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
 "#;
 
 const LIT_FS: &str = r#"
+precision mediump float;
 varying vec3 vN;
 varying vec3 vW;
-varying vec2 vUV;
+varying highp vec2 vUV;
 varying vec4 vC;
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
@@ -124,8 +147,7 @@ uniform vec3 sunCol;
 uniform vec3 shadeCol;
 uniform vec3 skyCol;
 uniform vec3 camPos;
-uniform vec4 lights[6];
-uniform vec3 lightCols[6];
+varying vec3 vLight;
 uniform vec4 tint;
 uniform float emissive;
 uniform float rim;
@@ -138,18 +160,12 @@ void main() {
     float lit = smoothstep(-0.05, 0.1, ndl) * 0.55 + smoothstep(0.3, 0.45, ndl) * 0.45;
     vec3 light = mix(shadeCol, sunCol, lit) + skyCol * (0.55 + 0.45 * n.y);
     vec3 col = base * light;
-    for (int i = 0; i < 6; i++) {
-        vec4 l = lights[i];
-        if (l.w > 0.0) {
-            vec3 d = l.xyz - vW;
-            float dist = length(d);
-            float k = max(0.0, 1.0 - dist / l.w);
-            col += base * lightCols[i] * k * k * 1.7 * (0.45 + 0.55 * max(dot(n, d / max(dist, 0.001)), 0.0));
-        }
+    col += base * vLight;
+    if (rim > 0.0) {
+        vec3 v = normalize(camPos - vW);
+        float rr = 1.0 - max(dot(n, v), 0.0);
+        col += vec3(1.0, 0.93, 0.8) * smoothstep(0.62, 0.78, rr) * rim * (0.4 + 0.6 * lit);
     }
-    vec3 v = normalize(camPos - vW);
-    float rr = 1.0 - max(dot(n, v), 0.0);
-    col += vec3(1.0, 0.93, 0.8) * smoothstep(0.62, 0.78, rr) * rim * (0.4 + 0.6 * lit);
     col += base * emissive;
     FRAG = vec4(col, tex.a * vC.a * colDiffuse.a);
 }
@@ -367,10 +383,17 @@ impl Gl {
         u.v3("shadeCol", vec3(l.shade));
         u.v3("skyCol", vec3(l.sky));
         u.v3("camPos", cam.arr());
-        let pos: Vec<[f32; 4]> = l.lights.iter().map(|(p, r, _)| [p.x, p.y, p.z, *r]).collect();
-        let col: Vec<[f32; 3]> = l.lights.iter().map(|(_, _, c)| vec3(*c)).collect();
+        // Only the lights in use, first: the vertex shader stops at `lightCount`.
+        let on: Vec<_> = l.lights.iter().filter(|(_, r, _)| *r > 0.0).collect();
+        let mut pos = [[0.0f32; 4]; LIGHTS];
+        let mut col = [[0.0f32; 3]; LIGHTS];
+        for (i, (p, r, c)) in on.iter().enumerate() {
+            pos[i] = [p.x, p.y, p.z, *r];
+            col[i] = vec3(*c);
+        }
         u.v4s("lights", &pos);
         u.v3s("lightCols", &col);
+        u.i("lightCount", on.len() as i32);
         self.cam_pos.set(cam);
     }
 
@@ -434,28 +457,37 @@ impl Gl {
 }
 
 impl Gl {
-    /// A glowing disc facing the camera at `p`, `size` metres across,
-    /// added onto what is behind it.
-    pub fn halo(&self, view: &M4, p: V3, size: f32, c: Color) {
+    /// Glowing discs facing the camera, each `(at, metres across, colour)`,
+    /// added onto what is behind them. One flush for all of them: every
+    /// flush takes another of the render batch's buffers, and once a frame
+    /// has gone through them all the CPU waits for the GPU.
+    pub fn halos(&self, view: &M4, discs: &[(V3, f32, Color)]) {
+        if discs.is_empty() {
+            return;
+        }
         let v = &view.0;
-        let right = v3(v[0], v[4], v[8]) * (size / 2.0);
-        let up = v3(v[1], v[5], v[9]) * (size / 2.0);
-        let q = [p - right - up, p + right - up, p + right + up, p - right + up];
+        let (right, up) = (v3(v[0], v[4], v[8]), v3(v[1], v[5], v[9]));
         unsafe {
             ffi::rlDrawRenderBatchActive();
             ffi::rlDisableDepthMask();
+            ffi::rlEnableColorBlend();
             ffi::BeginBlendMode(ffi::BlendMode::BLEND_ADDITIVE as i32);
             ffi::rlSetTexture(self.halo.id);
             ffi::rlBegin(ffi::RL_QUADS as i32);
-            ffi::rlColor4ub(c.r, c.g, c.b, c.a);
-            for (k, (u, w)) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)].iter().enumerate() {
-                ffi::rlTexCoord2f(*u, *w);
-                ffi::rlVertex3f(q[k].x, q[k].y, q[k].z);
+            for &(p, size, c) in discs {
+                let (r, u) = (right * (size / 2.0), up * (size / 2.0));
+                let q = [p - r - u, p + r - u, p + r + u, p - r + u];
+                ffi::rlColor4ub(c.r, c.g, c.b, c.a);
+                for (k, (tu, tv)) in [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)].iter().enumerate() {
+                    ffi::rlTexCoord2f(*tu, *tv);
+                    ffi::rlVertex3f(q[k].x, q[k].y, q[k].z);
+                }
             }
             ffi::rlEnd();
             ffi::rlSetTexture(0);
             ffi::rlDrawRenderBatchActive();
             ffi::EndBlendMode();
+            ffi::rlDisableColorBlend();
             ffi::rlEnableDepthMask();
         }
     }
@@ -487,12 +519,31 @@ impl Camera {
 
 /// Starts drawing 3D into the framebuffer rectangle `(x, y, w, h)` (pixels
 /// from the top left of a target `fb_h` tall). End with `end3d`.
+///
+/// Solids are drawn without blending: on Mali a blended draw cannot have its
+/// hidden pixels skipped (Forward Pixel Kill) and costs more for each one
+/// drawn. `blend_alpha` turns blending on for what needs it.
 pub fn begin3d(cam: &Camera, x: i32, y: i32, w: i32, h: i32, fb_h: i32) {
-    let p = cam.proj(w as f32 / h.max(1) as f32);
+    start3d(&cam.proj(w as f32 / h.max(1) as f32), cam, x, fb_h - y - h, w, h);
+}
+
+/// Extends the canvas projection to the full window.
+pub fn begin3d_wide(cam: &Camera, x: i32, y: i32, w: i32, h: i32, fb_w: i32, fb_h: i32) {
+    let (fw, fh) = (fb_w.max(1) as f32, fb_h.max(1) as f32);
+    let sx = w as f32 / fw;
+    let sy = h as f32 / fh;
+    let tx = (x as f32 + w as f32 / 2.0) * 2.0 / fw - 1.0;
+    let ty = 1.0 - (y as f32 + h as f32 / 2.0) * 2.0 / fh;
+    let fit = M4([sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, 0.0, 1.0]);
+    let projection = fit.mul(&cam.proj(w as f32 / h.max(1) as f32));
+    start3d(&projection, cam, 0, 0, fb_w, fb_h);
+}
+
+fn start3d(p: &M4, cam: &Camera, x: i32, y: i32, w: i32, h: i32) {
     let v = cam.view();
     unsafe {
         ffi::rlDrawRenderBatchActive();
-        ffi::rlViewport(x, fb_h - y - h, w, h);
+        ffi::rlViewport(x, y, w, h);
         ffi::rlMatrixMode(ffi::RL_PROJECTION as i32);
         ffi::rlPushMatrix();
         ffi::rlLoadIdentity();
@@ -502,6 +553,7 @@ pub fn begin3d(cam: &Camera, x: i32, y: i32, w: i32, h: i32, fb_h: i32) {
         ffi::rlMultMatrixf(v.0.as_ptr());
         ffi::rlEnableDepthTest();
         ffi::rlEnableBackfaceCulling();
+        ffi::rlDisableColorBlend();
     }
 }
 
@@ -509,18 +561,22 @@ pub fn begin3d(cam: &Camera, x: i32, y: i32, w: i32, h: i32, fb_h: i32) {
 pub fn end3d(fb_w: i32, fb_h: i32) {
     unsafe {
         ffi::EndMode3D();
+        ffi::rlEnableColorBlend();
         ffi::rlViewport(0, 0, fb_w, fb_h);
     }
 }
 
+/// Draws what `f` draws blended over the solids, without writing depth.
 pub fn blend_alpha(f: impl FnOnce()) {
     unsafe {
         ffi::rlDrawRenderBatchActive();
         ffi::rlDisableDepthMask();
+        ffi::rlEnableColorBlend();
     }
     f();
     unsafe {
         ffi::rlDrawRenderBatchActive();
+        ffi::rlDisableColorBlend();
         ffi::rlEnableDepthMask();
     }
 }

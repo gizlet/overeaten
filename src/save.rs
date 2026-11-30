@@ -12,13 +12,17 @@ use std::path::PathBuf;
 
 const FILE: &str = "progress.txt";
 
-/// Cards of version 0.1 and what they became. The old ids stay in the file.
-const LEGACY: [(&str, &[&str]); 5] = [
+/// Retired cards and what they became. The old ids stay in the file.
+const LEGACY: [(&str, &[&str]); 9] = [
     ("sushi.golden", &["dish.golden"]),
     ("sushi.ambulance", &["secret.hospital"]),
     ("sushi.moneys-worth", &["sushi.1.clear"]),
     ("sushi.light-eater", &["hero.traveller.feat"]),
     ("sushi.rainbow", &["dish.salmon", "dish.tuna", "dish.shrimp", "dish.tamago"]),
+    ("hero.office.first", &["hero.rogue.first"]),
+    ("hero.office.feat", &["hero.rogue.feat"]),
+    ("hero.student.first", &["hero.barbarian.first"]),
+    ("hero.student.feat", &["hero.barbarian.feat"]),
 ];
 
 #[derive(Default)]
@@ -185,6 +189,16 @@ mod tests {
         assert_eq!(s.hospital, 1, "the old hospital card unlocks the skeleton");
         assert!(s.hero_unlocked(3));
         assert!(s.best.is_empty(), "the old single best score is not a room's");
+    }
+
+    #[test]
+    fn replaced_heroes_keep_their_cards() {
+        let mut save = Save::default();
+        save.parse("hero 5\ncard hero.office.first\ncard hero.office.feat\ncard hero.student.first\ncard hero.student.feat\n");
+        assert_eq!(save.hero, 5);
+        for id in ["hero.rogue.first", "hero.rogue.feat", "hero.barbarian.first", "hero.barbarian.feat"] {
+            assert!(save.has(id), "{id}");
+        }
     }
 
     #[test]

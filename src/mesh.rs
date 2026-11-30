@@ -24,7 +24,6 @@ pub struct Part {
     pub col: Vec<u8>,
     pub idx: Vec<u16>,
 }
-
 pub struct Pack {
     pub textures: Vec<String>,
     pub models: HashMap<String, Vec<Part>>,
@@ -133,6 +132,39 @@ impl Builder {
         let n = (q[1] - q[0]).cross(q[2] - q[0]).norm();
         let i: Vec<u16> = (0..4).map(|k| self.vert(q[k], n, uv[k], c)).collect();
         self.idx.extend([i[0], i[1], i[2], i[0], i[2], i[3]]);
+    }
+
+    /// The cells `quad_grid` cuts a quad into, across and along.
+    pub fn grid_size(q: &[V3; 4], cell: f32) -> (usize, usize) {
+        let across = ((q[1] - q[0]).len() / cell).ceil().max(1.0) as usize;
+        let along = ((q[3] - q[0]).len() / cell).ceil().max(1.0) as usize;
+        (across, along)
+    }
+
+    /// A flat quad cut into cells at most `cell` metres across, so that
+    /// light worked out at the vertices still makes a round pool on it.
+    pub fn quad_grid(&mut self, q: [V3; 4], uv: [(f32, f32); 4], c: Color, cell: f32) {
+        let n = (q[1] - q[0]).cross(q[2] - q[0]).norm();
+        let (nu, nv) = Builder::grid_size(&q, cell);
+        let first = self.verts() as u16;
+        for j in 0..=nv {
+            let t = j as f32 / nv as f32;
+            for i in 0..=nu {
+                let s = i as f32 / nu as f32;
+                let p = q[0].lerp(q[1], s).lerp(q[3].lerp(q[2], s), t);
+                let mix = |a: (f32, f32), b: (f32, f32), k: f32| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+                let w = mix(mix(uv[0], uv[1], s), mix(uv[3], uv[2], s), t);
+                self.vert(p, n, w, c);
+            }
+        }
+        let row = (nu + 1) as u16;
+        for j in 0..nv as u16 {
+            for i in 0..nu as u16 {
+                let a = first + j * row + i;
+                let (b, c2, d) = (a + 1, a + row + 1, a + row);
+                self.idx.extend([a, b, c2, a, c2, d]);
+            }
+        }
     }
 
     /// A box from `lo` to `hi`; UVs are world metres over `tile`, so tiling

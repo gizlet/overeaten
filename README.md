@@ -54,9 +54,19 @@ The stats panel (Y) shows the frame rate with a frame-time graph, CPU load of th
 | `GIZLET_SWAP_AB=1` | Swap A and B |
 | `OVEREATEN_WINDOW=640x480` | Window size |
 | `OVEREATEN_UNLOCK=1` | Every room and hero open |
-| `OVEREATEN_STATS=1` | Start with the stats panel shown |
+| `OVEREATEN_STATS=1` | Start with the stats panel shown (Y toggles it) |
+| `OVEREATEN_THREADS=N` | Character skinning workers (3 by default, 1 for serial) |
+| `OVEREATEN_BENCH=skin` | Compare serial and parallel character skinning, then exit |
 | `OVEREATEN_AUTOPILOT=1` | The visitor plays by itself |
+| `OVEREATEN_PLAY=1..8` | Start that room at once (with `OVEREATEN_HERO`) |
+| `OVEREATEN_SECONDS=N` | Quit after N seconds, for scripted runs |
+| `OVEREATEN_PROFILE=1\|2` | Every 3 s print the frame time, worst frame, main-thread CPU time, draws, triangles and render-batch flushes; `1` also times each stage, waiting for the GPU at each |
+| `OVEREATEN_PROFILE_FILE=PATH` | Also append the profile lines to PATH |
+| `OVEREATEN_BATCH=N` | Vertex buffers in raylib's render batch (48); use 251 while profiling so the flush count does not wrap |
+| `OVEREATEN_SKIP=a,b` | Leave parts out to price them: `3d`, `room`, `outside`, `shadows`, `plates`, `outline`, `chef`, `lights`, `hud`, `stats` |
 | `OVEREATEN_MUTE=1` | No sound |
+
+On the handheld the Launcher passes no environment, so the game also reads `OVEREATEN_*` lines from `dev.env` in its save folder. `scripts/device-profile.sh HOST` installs the newest package from `dist/`, plays room 1 with the autopilot as it is and once without each part, and prints each run's profile.
 
 ```sh
 cargo test    # belts, doors, paths, tasks, eating, combos, hospital, heroes, saves; the autopilot clears all eight rooms
@@ -64,7 +74,7 @@ cargo test    # belts, doors, paths, tasks, eating, combos, hospital, heroes, sa
 
 ### Screenshots
 
-`OVEREATEN_CAPTURE` renders one frame to a PNG and exits. Scenes are `title`, `heroes`, `levels`, `dining`, `danger`, `result`, `album`, `card` and `icon`; `OVEREATEN_LEVEL` (1–8) and `OVEREATEN_HERO` (1–4) choose the room and hero, `OVEREATEN_AT` the seconds into the meal (played by the autopilot), and `OVEREATEN_BOOK` and `OVEREATEN_CARD` the album page and card.
+`OVEREATEN_CAPTURE` renders one frame to a PNG and exits. Scenes are `title`, `heroes`, `levels`, `dining`, `danger`, `result`, `album`, `card` and `icon`; `OVEREATEN_LEVEL` (1–8) and `OVEREATEN_HERO` (1–6) choose the room and hero, `OVEREATEN_AT` the seconds into the meal (played by the autopilot), and `OVEREATEN_BOOK` and `OVEREATEN_CARD` the album page and card.
 
 ```sh
 OVEREATEN_CAPTURE=$PWD/shots/night.png OVEREATEN_SCENE=dining OVEREATEN_LEVEL=6 OVEREATEN_AT=30 \
@@ -80,12 +90,11 @@ Every model and texture is CC0 (public domain) and listed with its author and so
 | The kitchen, counters, stools, pillars, plates, jars, crates | [KayKit Restaurant Bits](https://github.com/KayKit-Game-Assets/KayKit-Restaurant-Bits-1.0) by Kay Lousberg |
 | Cushions, low tables, plants, lamps, pictures | [KayKit Furniture Bits](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0) |
 | Lanterns | [KayKit Halloween Bits](https://github.com/KayKit-Game-Assets/KayKit-Halloween-Bits-1.0) |
-| The chef, the Office Worker and the Student | Quaternius, from [Poly Pizza](https://poly.pizza) (Man, Woman, Character Animated) |
-| The Traveller, Knight and Mage; the Skeleton | [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0) and [Skeletons](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0) |
+| All six visitors and the chef | [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0) and [Skeletons](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0) |
 | The sushi | Quaternius, from [Poly Pizza](https://poly.pizza/search/sushi); the soy dish by Kenney |
 | Wood floor, tatami, deck planks, plaster, counter wood | [ambientCG](https://ambientcg.com) |
 
-`scripts/assets.py fetch` downloads the sources, pinned to KayKit commits, Poly Pizza files and ambientCG releases, and checks them against `scripts/assets.lock.json`; `scripts/assets.py bake` writes what the game loads: `assets/models/props.mesh` (every static model flattened into textured parts, see `src/mesh.rs`), `assets/heroes/*.glb` (the KayKit characters with only the 14 animations the game plays, and the Quaternius ones whole), `assets/textures/` (atlases and tiling materials at 512 px, with `sips` on macOS) and the licenses. The baked files are committed, so building does not need the script. The belt, the counters, the walls, the doors, the bridge and the deck are built in code from the floor plans.
+`scripts/assets.py fetch` downloads the sources, pinned to KayKit commits, Poly Pizza files and ambientCG releases, and checks them against `scripts/assets.lock.json`; `scripts/assets.py bake` writes what the game loads: `assets/models/props.mesh` (every static model flattened into textured parts, see `src/mesh.rs`), `assets/heroes/*.glb` (the KayKit characters, and the chef made from the Barbarian, with only the 14 animations the game plays), `assets/textures/` (atlases and tiling materials at 512 px, with `sips` on macOS) and the licenses. The baked files are committed, so building does not need the script. The belt, the counters, the walls, the doors, the bridge and the deck are built in code from the floor plans.
 
 ## Run on Gizlet OS
 
@@ -95,11 +104,11 @@ Install Python 3.11 or newer, [zig](https://ziglang.org), and the Rust `aarch64-
 
 ```sh
 GIZLET_RAYLIB_LIB=/path/to/folder/with/libraylib.so scripts/package.sh
-scp dist/io.gizlet.overeaten-0.2.1-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
-ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.1-aarch64-unknown-linux-gnu-lite.gzl
+scp dist/io.gizlet.overeaten-0.2.2-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
+ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.2-aarch64-unknown-linux-gnu-lite.gzl
 ```
 
-Hold Select + Start for two seconds to quit. The rendering follows [gizlet/little-prince](https://github.com/gizlet/little-prince)'s measurements on the R36S: 48 render batches in rotation, CPU skinning into two buffers in turn, and the static room merged by texture into a few meshes (about 20,000 triangles in 10 to 20 draw calls; a meal draws 35,000 to 55,000 triangles). The frame rate on the handheld has not been measured for this version yet; the stats panel shows it.
+Hold Select + Start for two seconds to quit. On the handheld, the 3D scene renders once at 480×360 and scales up while the HUD keeps its native resolution. The room geometry is batched by texture, point lights are evaluated per vertex, and lantern halos share a batch. Rayon workers calculate character poses and skinning in parallel, then the main thread uploads them to alternating GPU buffers. Press Y to see frame times and geometry counts.
 
 ## Release
 
@@ -120,7 +129,7 @@ Gizlet Store validation. Rerun the original CI run to retry a failed release.
 | `src/rules.rs` | Data: dishes, heroes, rooms, restaurants and cards |
 | `src/scene.rs` | The rooms in 3D: static meshes built from the floor plans, and the plates, doors, water and visitor each frame |
 | `src/render.rs` | Toon shader with point lights, ink outlines, shadows, halos, the holographic card shader and the 3D camera |
-| `src/hero.rs` | Loading the KayKit and Quaternius characters, blending animations, CPU skinning and the growing belly |
+| `src/hero.rs` | Loading the KayKit characters, blending animations, CPU skinning and the growing belly |
 | `src/mesh.rs` | The model pack, a mesh builder and the belt's shapes |
 | `src/cards.rs` | 3D card portraits and the card faces and backs |
 | `src/screens.rs`, `src/ui.rs` | Drawing each screen, the HUD and the stats panel |

@@ -6,10 +6,14 @@
 //! vertices are skinned on the CPU into one of two buffers in turn, so a
 //! frame never rewrites the buffer the GPU may still be reading. A full
 //! stomach pushes the belly vertices outward before skinning.
+//!
+//! What skinning needs lives in a `Rig` that holds no raylib pointers, so
+//! `animate` poses and skins every figure on screen at once on worker
+//! threads (rayon), and only the upload stays on the main thread.
 
 use crate::m3::{v3, M4, V3};
 use crate::render::{Gl, Look};
-use raylib_sys::{self as ffi, Mesh, Model, ModelAnimation, Texture2D, Transform};
+use raylib_sys::{self as ffi, Mesh, Model, Texture2D, Transform};
 use std::ffi::CString;
 use std::path::Path;
 
@@ -124,13 +128,20 @@ struct Ids {
     hurt: usize,
 }
 
-pub struct Hero {
-    _model: Model,
-    anims: *mut ModelAnimation,
-    count: usize,
-    meshes: [Mesh; 2],
-    buf: usize,
-    tex: Texture2D,
+/// A clip's keyframes, `frames` × the rig's bones, copied out of raylib.
+struct Clip {
+    frames: usize,
+    poses: Vec<Transform>,
+}
+
+/// Everything skinning needs, in plain memory: the bind pose, the clips, the
+/// animation being played and the skinned vertices. It holds no raylib
+/// pointers, so figures are posed and skinned on worker threads; only the
+/// upload to the GPU stays on the thread that owns the GL context.
+pub struct Rig {
+    clips: Vec<Clip>,
+    /// Each bone's bind pose, for bones or keyframes a clip lacks.
+    rest: Vec<Transform>,
     bind_inv: Vec<M>,
     bind_pos: Vec<f32>,
     bind_nrm: Vec<f32>,
@@ -142,15 +153,32 @@ pub struct Hero {
     out_nrm: Vec<f32>,
     bones: usize,
     hand: usize,
+    head: Option<usize>,
     ids: Ids,
     cur: Track,
     prev: Option<(Track, f32)>,
     palette: Vec<[f32; 4]>,
+    hand_pos: V3,
+    head_pos: V3,
+    /// Skinned since the mesh was last uploaded.
+    fresh: bool,
+}
+
+pub struct Hero {
+    _model: Model,
+    meshes: [Mesh; 2],
+    buf: usize,
+    tex: Texture2D,
+    rig: Rig,
     /// Model units from the feet to the top of the head.
     pub height: f32,
     foot: f32,
-    /// The hand's position in model units, this frame.
+    /// The hand's position in model units, as last uploaded.
     pub hand_pos: V3,
+    /// The head bone's position in model units, as last uploaded.
+    pub head_pos: V3,
+    /// Model units from the head bone up to the top of the head, standing.
+    pub head_top: f32,
 }
 
 fn cname(raw: &[std::ffi::c_char]) -> String {
@@ -244,8 +272,26 @@ impl Hero {
                 })
                 .collect();
             let meshes = [0, 1].map(|_| upload(&pos, &nrm, &uv, &col, &idx));
-            let bind_inv = (0..bones).map(|i| srt_inv(&*model.skeleton.bindPose.add(i))).collect();
+            let rest: Vec<Transform> = (0..bones).map(|i| *model.skeleton.bindPose.add(i)).collect();
+            let bind_inv = rest.iter().map(srt_inv).collect();
             let names: Vec<String> = (0..count as usize).map(|i| cname(&(*anims.add(i)).name)).collect();
+            // The keyframes in plain memory, so any thread can read them.
+            // A clip with fewer bones than the model keeps the rest in their
+            // bind pose.
+            let clips: Vec<Clip> = (0..count as usize)
+                .map(|i| {
+                    let a = &*anims.add(i);
+                    let frames = a.keyframeCount.max(0) as usize;
+                    let have = (a.boneCount.max(0) as usize).min(bones);
+                    let mut poses = Vec::with_capacity(frames * bones);
+                    for f in 0..frames {
+                        poses.extend_from_slice(std::slice::from_raw_parts(*a.keyframePoses.add(f), have));
+                        poses.extend_from_slice(&rest[have..]);
+                    }
+                    Clip { frames, poses }
+                })
+                .collect();
+            ffi::UnloadModelAnimations(anims, count);
             // Clips are matched by name, ignoring case and any armature or
             // character prefix ("CharacterArmature|Idle", "Man_Idle"); an exact
             // name is preferred over a suffix.
@@ -273,13 +319,10 @@ impl Hero {
                 .iter()
                 .find_map(|k| lower.iter().position(|b| b == k))
                 .unwrap_or(0);
-            let mut h = Hero {
-                _model: model,
-                anims,
-                count: count as usize,
-                meshes,
-                buf: 0,
-                tex,
+            let head = lower.iter().position(|b| b == "head");
+            let rig = Rig {
+                clips,
+                rest,
                 bind_inv,
                 out_pos: pos.clone(),
                 out_nrm: nrm.clone(),
@@ -290,44 +333,103 @@ impl Hero {
                 wts: w,
                 bones,
                 hand,
+                head,
                 cur: Track { anim: ids_.idle, t: 0.0, rate: 1.0, looped: true },
                 ids: ids_,
                 prev: None,
                 palette: vec![[0.0; 4]; bones * 4],
+                hand_pos: V3::default(),
+                head_pos: V3::default(),
+                fresh: false,
+            };
+            let mut h = Hero {
+                _model: model,
+                meshes,
+                buf: 0,
+                tex,
+                rig,
                 height: top - foot,
                 foot,
                 hand_pos: V3::default(),
+                head_pos: V3::default(),
+                head_top: 0.0,
             };
-            h.pose(0.0);
+            h.rig.pose(0.0);
+            h.upload();
             // Measure the standing figure, not the bind pose: the rig carries
             // its own scale.
-            let ys = h.out_pos.chunks(3).map(|p| p[1]);
+            let ys = h.rig.out_pos.chunks(3).map(|p| p[1]);
             let (foot, top) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
             h.foot = foot;
             h.height = top - foot;
+            h.head_top = if h.rig.head.is_some() { (top - h.head_pos.y).max(0.0) } else { 0.0 };
             Ok(h)
         }
     }
 
-    fn anim(&self, i: usize) -> &ModelAnimation {
-        unsafe { &*self.anims.add(i.min(self.count - 1)) }
+    /// Advances the animation for `act`, with the belly `0..1` round, and
+    /// skins and uploads the mesh, all on this thread. `animate` does many
+    /// figures at once.
+    pub fn update(&mut self, dt: f32, act: Act, belly: f32) {
+        self.rig.advance(dt, act);
+        self.rig.pose(belly);
+        self.upload();
     }
 
+    /// Puts what the rig skinned into the buffer the GPU is not reading.
+    fn upload(&mut self) {
+        if !self.rig.fresh {
+            return;
+        }
+        self.rig.fresh = false;
+        self.hand_pos = self.rig.hand_pos;
+        self.head_pos = self.rig.head_pos;
+        self.buf ^= 1;
+        let mesh = self.meshes[self.buf];
+        for (slot, data) in [
+            (ffi::RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, self.rig.out_pos.as_slice()),
+            (ffi::RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, self.rig.out_nrm.as_slice()),
+        ] {
+            unsafe {
+                ffi::UpdateMeshBuffer(mesh, slot as i32, data.as_ptr().cast(), std::mem::size_of_val(data) as i32, 0)
+            };
+        }
+    }
+
+    /// The model matrix that stands the hero at `feet`, turned by `yaw`, `h` metres tall.
+    pub fn place(&self, feet: V3, yaw: f32, h: f32) -> M4 {
+        let k = h / self.height.max(1e-3);
+        M4::translate(v3(0.0, -self.foot, 0.0))
+            .then(&M4::scale(k, k, k))
+            .then(&M4::yaw(yaw))
+            .then(&M4::translate(feet))
+    }
+
+    pub fn draw(&self, gl: &Gl, m: &M4, look: &Look, ink: Option<f32>) {
+        let mesh = self.meshes[self.buf];
+        if let Some(w) = ink {
+            gl.outline(mesh, m, w, crate::render::rgb(0x2A1A22));
+        }
+        gl.draw(mesh, Some(self.tex), m, look);
+    }
+}
+
+impl Rig {
     fn duration(&self, i: usize) -> f32 {
-        self.anim(i).keyframeCount.max(1) as f32 / 60.0
+        self.clips.get(i).map_or(1, |c| c.frames.max(1)) as f32 / 60.0
     }
 
+    /// The bones' transforms `tr` puts them in.
     fn sample(&self, tr: &Track) -> Vec<Transform> {
-        let a = self.anim(tr.anim);
-        let n = a.keyframeCount.max(1) as usize;
+        let Some(c) = self.clips.get(tr.anim).filter(|c| c.frames > 0) else {
+            return self.rest.clone();
+        };
+        let n = c.frames;
         let f = (tr.t * 60.0).max(0.0);
         let (i0, k) = (f.floor() as usize, f.fract());
         let (i0, i1) = if tr.looped { (i0 % n, (i0 + 1) % n) } else { (i0.min(n - 1), (i0 + 1).min(n - 1)) };
-        unsafe {
-            let p0 = *a.keyframePoses.add(i0);
-            let p1 = *a.keyframePoses.add(i1);
-            (0..self.bones).map(|b| blend(&*p0.add(b), &*p1.add(b), k)).collect()
-        }
+        let (p0, p1) = (&c.poses[i0 * self.bones..][..self.bones], &c.poses[i1 * self.bones..][..self.bones]);
+        p0.iter().zip(p1).map(|(a, b)| blend(a, b, k)).collect()
     }
 
     fn play(&mut self, anim: usize, rate: f32, looped: bool, fade: f32) {
@@ -344,8 +446,8 @@ impl Hero {
         self.cur = Track { anim, t, rate, looped };
     }
 
-    /// Advances the animation for `act`, with the belly `0..1` round.
-    pub fn update(&mut self, dt: f32, act: Act, belly: f32) {
+    /// Moves the animation on by `dt` for `act`.
+    fn advance(&mut self, dt: f32, act: Act) {
         let ids = (
             self.ids.idle,
             self.ids.walk,
@@ -380,9 +482,9 @@ impl Hero {
                 self.prev = None;
             }
         }
-        self.pose(belly);
     }
 
+    /// Works out the bone matrices for the current pose and skins the vertices.
     fn pose(&mut self, belly: f32) {
         let mut pose = self.sample(&self.cur);
         if let Some((p, k)) = self.prev {
@@ -392,6 +494,9 @@ impl Hero {
         }
         if let Some(h) = pose.get(self.hand) {
             self.hand_pos = v3(h.translation.x, h.translation.y, h.translation.z);
+        }
+        if let Some(h) = self.head.and_then(|i| pose.get(i)) {
+            self.head_pos = v3(h.translation.x, h.translation.y, h.translation.z);
         }
         for (b, t) in pose.iter().enumerate() {
             let m = mul(&self.bind_inv[b], &srt(t));
@@ -426,33 +531,96 @@ impl Hero {
             self.out_pos[v * 3..v * 3 + 3].copy_from_slice(&o);
             self.out_nrm[v * 3..v * 3 + 3].copy_from_slice(&[n[0] / l, n[1] / l, n[2] / l]);
         }
-        self.buf ^= 1;
-        let mesh = self.meshes[self.buf];
-        for (slot, data) in [
-            (ffi::RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION, self.out_pos.as_slice()),
-            (ffi::RL_DEFAULT_SHADER_ATTRIB_LOCATION_NORMAL, self.out_nrm.as_slice()),
-        ] {
-            unsafe {
-                ffi::UpdateMeshBuffer(mesh, slot as i32, data.as_ptr().cast(), std::mem::size_of_val(data) as i32, 0)
-            };
+        self.fresh = true;
+    }
+}
+
+// ---- Many figures at once ------------------------------------------------
+
+/// Worker threads for skinning: `OVEREATEN_THREADS`, 3 by default, which on
+/// the R36S's four cores leaves one for the audio thread and the GPU driver.
+/// 1 skins on the main thread.
+pub fn threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("OVEREATEN_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1))
+}
+
+/// Starts the worker threads; call once at start-up.
+pub fn start_threads() {
+    if threads() > 1 {
+        let built = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads())
+            .thread_name(|i| format!("overeaten-skin-{i}"))
+            .build_global();
+        if let Err(e) = built {
+            eprintln!("overeaten: no worker threads: {e}");
         }
     }
+}
 
-    /// The model matrix that stands the hero at `feet`, turned by `yaw`, `h` metres tall.
-    pub fn place(&self, feet: V3, yaw: f32, h: f32) -> M4 {
-        let k = h / self.height.max(1e-3);
-        M4::translate(v3(0.0, -self.foot, 0.0))
-            .then(&M4::scale(k, k, k))
-            .then(&M4::yaw(yaw))
-            .then(&M4::translate(feet))
+/// Moves each figure's animation on by `dt` and skins it, a figure to a
+/// worker thread, then uploads the meshes on this thread, which owns the GL
+/// context.
+pub fn animate(dt: f32, jobs: &mut [(&mut Hero, Act, f32)]) {
+    let mut rigs: Vec<(&mut Rig, Act, f32)> =
+        jobs.iter_mut().map(|(h, act, belly)| (&mut h.rig, *act, *belly)).collect();
+    animate_rigs(dt, &mut rigs, threads() > 1);
+    for (h, _, _) in jobs.iter_mut() {
+        h.upload();
     }
+}
 
-    pub fn draw(&self, gl: &Gl, m: &M4, look: &Look, ink: Option<f32>) {
-        let mesh = self.meshes[self.buf];
-        if let Some(w) = ink {
-            gl.outline(mesh, m, w, crate::render::rgb(0x2A1A22));
+fn animate_rigs(dt: f32, rigs: &mut [(&mut Rig, Act, f32)], parallel: bool) {
+    let work = |(rig, act, belly): &mut (&mut Rig, Act, f32)| {
+        rig.advance(dt, *act);
+        rig.pose(*belly);
+    };
+    if parallel && rigs.len() > 1 {
+        use rayon::prelude::*;
+        rigs.par_iter_mut().with_max_len(1).for_each(work);
+    } else {
+        rigs.iter_mut().for_each(work);
+    }
+}
+
+/// `OVEREATEN_BENCH=skin`: poses and skins `figures` for `frames` frames on
+/// one thread, then on the worker threads, and prints each one's time a frame.
+pub fn bench(figures: &mut [&mut Hero], frames: usize) {
+    let verts: Vec<usize> = figures.iter().map(|h| h.rig.bind_pos.len() / 3).collect();
+    eprintln!("bench skin: {} figures of {:?} vertices, {frames} frames", figures.len(), verts);
+    for parallel in [false, true] {
+        let (mut work, mut up) = (0.0f64, 0.0f64);
+        let mut longest = 0.0f64;
+        for f in 0..frames + 30 {
+            let t0 = std::time::Instant::now();
+            let mut rigs: Vec<(&mut Rig, Act, f32)> = figures
+                .iter_mut()
+                .enumerate()
+                .map(|(i, h)| (&mut h.rig, if (f / 60 + i) % 2 == 0 { Act::Idle } else { Act::Cheer }, 0.0))
+                .collect();
+            animate_rigs(1.0 / 60.0, &mut rigs, parallel);
+            drop(rigs);
+            let t1 = std::time::Instant::now();
+            for h in figures.iter_mut() {
+                h.upload();
+            }
+            let t2 = std::time::Instant::now();
+            // The first frames warm the caches and start the threads.
+            if f >= 30 {
+                let w = (t1 - t0).as_secs_f64();
+                work += w;
+                longest = longest.max(w);
+                up += (t2 - t1).as_secs_f64();
+            }
         }
-        gl.draw(mesh, Some(self.tex), m, look);
+        let n = frames as f64;
+        eprintln!(
+            "bench skin {}: posing and skinning {:.3} ms a frame (longest {:.3}), uploading {:.3} ms",
+            if parallel { format!("on {} worker threads", threads()) } else { "on one thread".into() },
+            work / n * 1000.0,
+            longest * 1000.0,
+            up / n * 1000.0
+        );
     }
 }
 
@@ -465,4 +633,110 @@ fn upload(pos: &[f32], nrm: &[f32], uv: &[f32], col: &[u8], idx: &[u16]) -> Mesh
         idx: idx.to_vec(),
     };
     b.upload(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A made-up figure: `bones` bones in a chain, `verts` vertices bound to
+    /// two of them each, and three clips of wobbling bones, from `seed`.
+    fn rig(seed: u32, bones: usize, verts: usize) -> Rig {
+        let mut s = seed.wrapping_mul(2_654_435_761).max(1);
+        let mut r = move || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            (s % 10_000) as f32 / 10_000.0
+        };
+        let v3f = |x: f32, y: f32, z: f32| ffi::Vector3 { x, y, z };
+        let tf = |p: ffi::Vector3, a: f32| Transform {
+            translation: p,
+            rotation: ffi::Quaternion { x: 0.0, y: (a / 2.0).sin(), z: 0.0, w: (a / 2.0).cos() },
+            scale: v3f(1.0, 1.0, 1.0),
+        };
+        let rest: Vec<Transform> = (0..bones).map(|b| tf(v3f(0.0, b as f32 * 0.2, 0.0), 0.0)).collect();
+        let clips = (0..3)
+            .map(|c| {
+                let frames = 20 + c * 7;
+                let poses = (0..frames * bones)
+                    .map(|i| tf(v3f(r() * 0.1, (i % bones) as f32 * 0.2 + r() * 0.05, r() * 0.1), r() * 1.5 - 0.75))
+                    .collect();
+                Clip { frames, poses }
+            })
+            .collect();
+        let pos: Vec<f32> = (0..verts * 3).map(|_| r() * 2.0 - 1.0).collect();
+        let nrm: Vec<f32> = (0..verts * 3).map(|_| r() * 2.0 - 1.0).collect();
+        let bone_ids =
+            (0..verts * 4).map(|i| if i % 4 < 2 { (r() * bones as f32) as u8 % bones as u8 } else { 0 }).collect();
+        let wts: Vec<f32> = (0..verts)
+            .flat_map(|_| {
+                let a = r();
+                [a, 1.0 - a, 0.0, 0.0]
+            })
+            .collect();
+        Rig {
+            clips,
+            bind_inv: rest.iter().map(srt_inv).collect(),
+            rest,
+            belly: (0..verts * 3).map(|_| r() * 0.1).collect(),
+            out_pos: pos.clone(),
+            out_nrm: nrm.clone(),
+            bind_pos: pos,
+            bind_nrm: nrm,
+            bone_ids,
+            wts,
+            bones,
+            hand: bones - 1,
+            head: Some(bones - 1),
+            ids: Ids { idle: 0, walk: 1, run: 1, eat: 2, pick: 2, cheer: 1, down: 0, rise: 0, hurt: 2 },
+            cur: Track { anim: 0, t: 0.0, rate: 1.0, looped: true },
+            prev: None,
+            palette: vec![[0.0; 4]; bones * 4],
+            hand_pos: V3::default(),
+            head_pos: V3::default(),
+            fresh: false,
+        }
+    }
+
+    /// Runs `frames` frames of six figures changing what they do, and returns
+    /// every figure's skinned positions and normals as bits.
+    fn run(parallel: bool, frames: usize) -> Vec<Vec<u32>> {
+        let mut figures: Vec<Rig> = (0..6).map(|i| rig(i + 1, 12 + i as usize, 400 + 50 * i as usize)).collect();
+        let acts = [Act::Idle, Act::Walk(1.5), Act::Walk(3.0), Act::Eat(0.2), Act::Eat(0.6), Act::Cheer, Act::Hurt];
+        for f in 0..frames {
+            let mut jobs: Vec<(&mut Rig, Act, f32)> = figures
+                .iter_mut()
+                .enumerate()
+                .map(|(i, r)| (r, acts[(f / 9 + i) % acts.len()], (f as f32 * 0.01 + i as f32 * 0.1) % 1.2))
+                .collect();
+            animate_rigs(1.0 / 60.0, &mut jobs, parallel);
+        }
+        figures.iter().map(|r| r.out_pos.iter().chain(&r.out_nrm).map(|x| x.to_bits()).collect()).collect()
+    }
+
+    #[test]
+    fn worker_threads_skin_exactly_as_one_thread_does() {
+        let serial = run(false, 90);
+        let parallel = run(true, 90);
+        assert_eq!(serial.len(), parallel.len());
+        for (i, (a, b)) in serial.iter().zip(&parallel).enumerate() {
+            assert!(a == b, "figure {i} differs");
+        }
+        // The figures did move: their vertices are not where they were bound.
+        let rested = rig(1, 12, 400);
+        assert_ne!(serial[0], rested.bind_pos.iter().chain(&rested.bind_nrm).map(|x| x.to_bits()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_clip_without_keyframes_holds_the_bind_pose() {
+        let mut r = rig(3, 5, 50);
+        r.clips[1] = Clip { frames: 0, poses: Vec::new() };
+        r.cur = Track { anim: 1, t: 0.3, rate: 1.0, looped: true };
+        let pose = r.sample(&r.cur);
+        assert_eq!(pose.len(), 5);
+        assert_eq!(pose[2].translation.y, r.rest[2].translation.y);
+        r.pose(0.5);
+        assert!(r.fresh && r.out_pos.iter().all(|x| x.is_finite()));
+    }
 }

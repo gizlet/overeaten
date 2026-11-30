@@ -2,7 +2,7 @@
 
 An all-you-can-eat game in 3D. Nobody cooks: you are the customer. You pick a hero, pay admission at the door and, before the room closes, finish its task. Everything you eat scores points, so the more you eat the higher you score; but a stomach gauge keeps greed honest, and past its red line a short countdown runs to the hospital.
 
-Everything here is original: the restaurants, the rooms, the tasks and the cards. The models and textures are open CC0 work by KayKit (Kay Lousberg), Quaternius, Kenney and ambientCG, listed in `assets/licenses/CREDITS.md`. The rooms borrow the idea of kitchen levels whose layout changes how you move, from co-operative cooking games, but none of their levels, characters or look.
+Everything here is original: the restaurants, the rooms, the tasks and the cards. The models and textures are open CC0 work by KayKit (Kay Lousberg), Quaternius (the sushi), Kenney and ambientCG, listed in `assets/licenses/CREDITS.md`. The rooms borrow the idea of kitchen levels whose layout changes how you move, from co-operative cooking games, but none of their levels, characters or look.
 
 ## The loop
 
@@ -49,15 +49,15 @@ Each dish rides a plate of its colour. All numbers live in `src/rules.rs`.
 
 ## Heroes
 
-The four adventurers share KayKit's 41-bone rig and its animations: walking, running, reaching, eating, cheering, being knocked down and, for the skeleton, falling apart and getting up. The Office Worker and the Student are Quaternius characters with rigs of their own; the loader matches their clips and bones by name, and colours their untextured parts from their materials. The belly grows rounder as the stomach fills and the body flushes red in danger.
+All six heroes and the sushi chef share KayKit's 41-bone rig and its animations: walking, running, reaching, eating, cheering, being knocked down and, for the skeleton, falling apart and getting up. The chef is the Barbarian without his bear hat and cape, in a white toque made in code. The belly grows rounder as the stomach fills and the body flushes red in danger.
 
 | Hero | Model | Trait | Unlock |
 | --- | --- | --- | --- |
 | Traveller · 旅人 | Rogue (hooded) | Even at everything | From the start |
 | Iron-Gut Knight · 铁胃骑士 | Knight | A quarter more stomach, 7 s in the red, slower, steady on the leaning deck | 6 stars |
 | Digestion Mage · 消化法师 | Mage | Smaller stomach, digests 1.6× as fast, sees the kitchen's next plate | 12 stars |
-| Office Worker · 上班族 | Quaternius Woman | Walks fast, digests slowly | From the start |
-| Student · 学生 | Quaternius Character Animated | A tenth more points a plate, fills up faster | From the start |
+| Night-Snack Rogue · 夜宵游侠 | KayKit Rogue | Walks fastest, digests slowly | From the start |
+| Gulping Barbarian · 狼吞蛮王 | KayKit Barbarian | A tenth more points a plate, fills up faster | From the start |
 | Skeleton · 骷髅 | Skeleton Minion | Food falls through the ribs: half as filling and half the points; three bites within 2.5 s and it falls apart for 2 s | After a trip to hospital |
 
 ## Carousel Sushi: eight rooms
@@ -135,11 +135,11 @@ The 3D scene fills the canvas from a high three-quarter camera that leans a litt
 
 | Where | What |
 | --- | --- |
-| Top left | The room, the main task with its progress, the side goals with ticks and crosses |
-| Top right | The clock to closing (red in the last 15 s); the next golden plate in Golden Hour |
+| Top left | Food cards with the remaining time on the belt |
+| Top right | Optional performance stats |
 | Over the plate in reach | A gold ring on the belt, and a bubble with the dish and the points it would score now ("can't see" in the dark) |
-| Bottom left | The score, the combo and its draining timer, the plates eaten |
-| Bottom right | The stomach from 0 to 150%: a notch at 100%, the red zone from 120%, and a ghost of the plate in reach, red when it would cross the line |
+| Bottom left | Two faceted gauges for fullness and task completion, with a separate coin showing the amount eaten |
+| Bottom right | Stopwatch to closing, with the next golden plate's timer when relevant |
 | Danger | Red edges pulse and a countdown ring floats over the visitor |
 
 ## Look

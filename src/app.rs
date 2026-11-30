@@ -102,7 +102,40 @@ pub struct App {
     pub portraits: Portraits,
     pub gl: Gl,
     pub bump_score: f32,
+    /// The plates' cards in the top left, oldest first.
+    pub food: Vec<FoodCard>,
+    /// Coins flying into the money.
+    pub coins: Vec<Coin>,
+    /// 1 when a task's segment of the ring lights up, fading to 0.
+    pub task_flash: [f32; 4],
+    /// Whether the meal has eaten its ticket back, and 1 when it just did.
+    pub paid: bool,
+    pub paid_flash: f32,
     music: bool,
+}
+
+/// Seconds a coin takes to fly into the money.
+pub const COIN_S: f32 = 0.6;
+
+/// A card for a plate on a belt.
+pub struct FoodCard {
+    pub id: u32,
+    pub dish: usize,
+    /// Its left edge, easing toward its slot; NaN until placed.
+    pub x: f32,
+    pub slot: usize,
+    pub born: f32,
+    /// The share of its time on the belt left.
+    pub left: f32,
+    pub seen: bool,
+    /// When it went, and whether it was eaten rather than taken back.
+    pub gone: Option<(f32, bool)>,
+}
+
+pub struct Coin {
+    pub from: (f32, f32),
+    /// Seconds in flight; below 0 while waiting to leave.
+    pub t: f32,
 }
 
 fn load_heroes() -> Result<Vec<Hero>, String> {
@@ -154,11 +187,16 @@ impl App {
             shown_score: 0.0,
             seed: 0x2545_F491,
             labels: [controls.label(Button::A), controls.label(Button::B), controls.label(Button::X)],
-            stats_on: std::env::var("OVEREATEN_STATS").is_ok_and(|v| v == "1"),
+            stats_on: std::env::var("OVEREATEN_STATS").is_ok_and(|value| value == "1"),
             stats: Stats::new(),
             portraits,
             gl,
             bump_score: 0.0,
+            food: Vec::new(),
+            coins: Vec::new(),
+            task_flash: [0.0; 4],
+            paid: false,
+            paid_flash: 0.0,
             music: false,
             save,
         };
@@ -240,6 +278,11 @@ impl App {
         self.fx.clear();
         self.shown_fullness = 0.0;
         self.shown_score = 0.0;
+        self.food.clear();
+        self.coins.clear();
+        self.task_flash = [0.0; 4];
+        self.paid = false;
+        self.paid_flash = 0.0;
         self.paused = None;
         self.summary = None;
         crate::assets::play(|s| s.admission);
@@ -327,7 +370,10 @@ impl App {
                     self.toggle_lang();
                 }
             }
-            Screen::Dining => self.update_dining(dt, c),
+            Screen::Dining => {
+                self.update_dining(dt, c);
+                self.update_hud(dt);
+            }
             Screen::Result => self.update_result(dt, c),
             Screen::Album => self.update_album(dt, c),
         }
@@ -338,21 +384,25 @@ impl App {
             sc.follow(r, dt);
         }
         let shown = self.round.as_ref().map(|r| (r.hero, scene::act_of(r), scene::belly_of(r)));
+        let mut jobs = Vec::with_capacity(self.heroes.len() + 1);
         for (i, h) in self.heroes.iter_mut().enumerate() {
             match shown {
-                Some((hero, act, belly)) if hero == i && self.screen != Screen::Heroes => h.update(dt, act, belly),
+                Some((hero, act, belly)) if hero == i && self.screen != Screen::Heroes => jobs.push((h, act, belly)),
                 _ if self.screen == Screen::Heroes => {
                     let act = if i == self.hero_sel && self.save.hero_unlocked(i) { Act::Cheer } else { Act::Idle };
-                    h.update(dt, act, 0.0);
+                    jobs.push((h, act, 0.0));
                 }
                 _ => {}
             }
         }
-        if let Some(c) = &mut self.chef {
-            let since = self.round.as_ref().map_or(9.0, |r| r.t - r.last_served);
+        if let (Some(chef), Some(round)) = (&mut self.chef, &self.round) {
+            let since = round.t - round.last_served;
             let act = if since < 0.8 { Act::Eat(since / 0.8) } else { Act::Idle };
-            c.update(dt, act, 0.0);
+            if self.screen != Screen::Heroes && self.screen != Screen::Album {
+                jobs.push((chef, act, 0.0));
+            }
         }
+        crate::hero::animate(dt, &mut jobs);
         self.update_music();
     }
 
@@ -391,6 +441,72 @@ impl App {
     /// A point on the canvas above floor point `p` at height `h` centimetres.
     pub fn on_canvas(&self, p: V2, h: f32) -> (f32, f32) {
         self.scene.as_ref().and_then(|s| s.project(scene::w(p, h))).unwrap_or((320.0, 240.0))
+    }
+
+    /// Keeps the food cards in step with the belts, flies the coins and
+    /// marks the moment the ticket is eaten back.
+    fn update_hud(&mut self, dt: f32) {
+        let t = self.t;
+        self.task_flash = self.task_flash.map(|f| (f - dt * 1.6).max(0.0));
+        self.paid_flash = (self.paid_flash - dt * 1.4).max(0.0);
+        for c in &mut self.coins {
+            c.t += dt;
+        }
+        let landed = self.coins.iter().filter(|c| c.t >= COIN_S).count();
+        if landed > 0 {
+            self.bump_score = self.bump_score.max(0.6);
+        }
+        self.coins.retain(|c| c.t < COIN_S);
+        let Some(r) = &self.round else { return };
+        let live: Vec<(u32, usize, f32, bool)> = r
+            .plates
+            .iter()
+            .filter(|p| p.leaving == 0.0)
+            .map(|p| {
+                let total = RULES.laps * r.layout.belts[p.belt].perimeter();
+                (p.id, p.dish, ((total - p.travelled) / total.max(1.0)).clamp(0.0, 1.0), r.visible(p))
+            })
+            .collect();
+        for c in self.food.iter_mut().filter(|c| c.gone.is_none()) {
+            match live.iter().find(|l| l.0 == c.id) {
+                Some(l) => {
+                    c.left = l.2;
+                    c.seen = l.3;
+                }
+                None => {
+                    let eaten = r.plates.iter().all(|p| p.id != c.id);
+                    c.gone = Some((t, eaten));
+                }
+            }
+        }
+        for l in &live {
+            if !self.food.iter().any(|c| c.id == l.0) {
+                self.food.push(FoodCard { id: l.0, dish: l.1, x: f32::NAN, slot: 0, born: t, left: l.2, seen: l.3, gone: None });
+            }
+        }
+        self.food.retain(|c| c.gone.is_none_or(|(g, _)| t - g < 0.4));
+        let mut order: Vec<usize> = (0..self.food.len()).filter(|&i| self.food[i].gone.is_none()).collect();
+        order.sort_by_key(|&i| self.food[i].id);
+        let k = 1.0 - (-dt * 10.0).exp();
+        for (slot, i) in order.into_iter().enumerate() {
+            let want = crate::screens::card_slot(slot);
+            let c = &mut self.food[i];
+            c.slot = slot;
+            if c.x.is_nan() {
+                c.x = want;
+                c.born = t;
+            } else {
+                c.x += (want - c.x) * k;
+            }
+        }
+        let ticket = r.def().admission;
+        if !self.paid && r.score() >= ticket {
+            self.paid = true;
+            self.paid_flash = 1.0;
+            let (x, y) = crate::screens::rings_at()[2];
+            self.fx.sparkles(x + 30.0, y, pal::GOLD, 30, 50.0);
+            crate::assets::play(|s| s.card_reveal);
+        }
     }
 
     fn update_dining(&mut self, dt: f32, c: &Controls) {
@@ -453,8 +569,7 @@ impl App {
                     let b = r.layout.belts[belt];
                     let (x, y) = self.on_canvas(b.point(b.serve_s()).0, b.top() + 10.0);
                     if golden {
-                        self.fx.banner(tx::GOLDEN.get(lang), tx::GOLDEN_SUB.get(lang), rgb(0xF4C430), 1.8);
-                        self.fx.sparkles(x, y, rgb(0xFFE08A), 16, 26.0);
+                        self.fx.sparkles(x, y, rgb(0xFFE08A), 28, 34.0);
                     } else {
                         self.fx.puffs(x, y, 2);
                     }
@@ -467,7 +582,8 @@ impl App {
                     self.fx.float(x, y - 24.0, format!("+{points}"), pal::MUSTARD, 24.0);
                     if combo >= 2 {
                         let m = (1.0 + RULES.combo_step * (combo - 1) as f32).min(RULES.combo_max);
-                        self.fx.float(x, y - 50.0, format!("{} {combo} ×{m:.2}", tx::COMBO.get(lang)), pal::BLUSH, 17.0);
+                        let m = format!("{m:.2}");
+                        self.fx.float(x, y - 50.0, format!("×{}", m.trim_end_matches('0').trim_end_matches('.')), pal::BLUSH, 18.0);
                     }
                     if dish == GOLDEN {
                         self.fx.hearts(x, y, 5);
@@ -476,35 +592,39 @@ impl App {
                     self.bump_score = 1.0;
                     self.fx.bump_plates = 1.0;
                     self.fx.shake(0.15);
+                    let n = if dish == GOLDEN { 6 } else { 1 + (points / 20).clamp(0, 3) as usize };
+                    for k in 0..n {
+                        self.coins.push(Coin { from: (x, y - 24.0), t: -(k as f32) * 0.07 });
+                    }
                 }
-                Event::Full => self.fx.float(hx, hy - 20.0, tx::FULL.get(lang).into(), rgb(0xFFB45E), 20.0),
+                Event::Full => self.fx.sweat(hx + 12.0, hy + 6.0),
                 Event::Danger => {
                     crate::assets::play(|s| s.red);
-                    self.fx.banner(tx::DANGER.get(lang), tx::DANGER_SUB.get(lang), rgb(0xFF6B6B), 2.0);
                     self.fx.shake(0.6);
                 }
                 Event::Recovered => {
                     crate::assets::play(|s| s.recover);
-                    self.fx.float(hx, hy - 20.0, tx::PHEW.get(lang).into(), pal::MINT, 20.0);
+                    self.fx.sparkles(hx, hy, pal::MINT, 10, 30.0);
                 }
                 Event::MainDone => {
                     crate::assets::play(|s| s.card_reveal);
-                    self.fx.banner(tx::TASK_DONE.get(lang), tx::TASK_DONE_SUB.get(lang), pal::MINT, 2.6);
+                    self.task_flash[0] = 1.0;
                     self.fx.sparkles(hx, hy, pal::MINT, 20, 50.0);
                 }
-                Event::GoalDone(_) => {
-                    self.fx.float(hx, hy - 44.0, tx::fill(tx::GOAL_DONE.get(lang), RULES.bonus), pal::MINT, 18.0);
+                Event::GoalDone(i) => {
+                    self.task_flash[(i + 1).min(3)] = 1.0;
+                    self.fx.sparkles(hx, hy, pal::MINT, 12, 36.0);
                     self.bump_score = 1.0;
                 }
-                Event::GoalFailed(_) => {
-                    self.fx.float(hx, hy - 44.0, tx::GOAL_FAILED.get(lang).into(), rgb(0xFF8A80), 16.0);
+                Event::GoalFailed(i) => {
+                    self.task_flash[(i + 1).min(3)] = 1.0;
                 }
                 Event::Collapse => {
                     self.fx.banner(tx::COLLAPSE.get(lang), "", rgb(0xE9E2C8), 1.4);
                     self.fx.shake(0.5);
                 }
                 Event::Lean(_) => {
-                    self.fx.float(320.0, 120.0, tx::LEAN.get(lang).into(), rgb(0x9FD8FF), 20.0);
+                    self.fx.shake(0.2);
                 }
                 Event::Outcome(o) => {
                     crate::assets::play(|s| s.closing);

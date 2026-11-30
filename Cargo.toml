@@ -1,7 +1,7 @@
 [package]
 name = "overeaten"
 description = "Overeaten · 自助大胃王: a 3D all-you-can-eat game for Gizlet OS. You do the eating."
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
@@ -18,6 +18,7 @@ gizlet-os = ["raylib-sys/nobuild"]
 
 [dependencies]
 raylib-sys = "6.0"
+rayon = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
