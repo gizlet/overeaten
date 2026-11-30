@@ -10,8 +10,8 @@ pub const LANGUAGE: Text = Text::new("English", "中文");
 pub const STATS: Text = Text::new("参数", "Stats");
 pub const COLLECTED: Text = Text::new("卡片", "Cards");
 pub const CREDITS: Text = Text::new(
-    "模型：KayKit · Quaternius · Kenney（CC0）  材质：ambientCG（CC0）",
-    "Models: KayKit · Quaternius · Kenney (CC0)  Materials: ambientCG (CC0)",
+    "模型：KayKit · Kenney（CC0）  材质：ambientCG（CC0）",
+    "Models: KayKit · Kenney (CC0)  Materials: ambientCG (CC0)",
 );
 
 pub const PICK_HERO: Text = Text::new("今天谁去吃？", "Who's eating today?");

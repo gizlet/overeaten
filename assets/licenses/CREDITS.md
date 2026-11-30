@@ -14,15 +14,6 @@ Every model and texture in `assets/` is released under CC0 1.0 (public domain). 
 | Barbarian (hero) | Kay Lousberg (KayKit) | [KayKit-Character-Pack-Adventures-1.0](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/tree/672074b73ba276876a19e8816ecdc5241817ab47) |
 | Skeleton_Minion (hero) | Kay Lousberg (KayKit) | [KayKit-Character-Pack-Skeletons-1.0](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0/tree/15b62b9bad122f72926c10fb14d622c73819fa54) |
 | Chef (the sushi chef, from Barbarian) | Kay Lousberg (KayKit) | [KayKit-Character-Pack-Adventures-1.0](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0/tree/672074b73ba276876a19e8816ecdc5241817ab47) |
-| salmon_nigiri | Quaternius | [Poly Pizza](https://poly.pizza/m/wM171KITJX) |
-| maguro_nigiri | Quaternius | [Poly Pizza](https://poly.pizza/m/PWAQTFyAyc) |
-| octopus_nigiri | Quaternius | [Poly Pizza](https://poly.pizza/m/ZInAhXSRBG) |
-| ebi_nigiri | Quaternius | [Poly Pizza](https://poly.pizza/m/C1EqYHLk95) |
-| tamago_nigiri | Quaternius | [Poly Pizza](https://poly.pizza/m/ghaDsCFZU8) |
-| uni_roll | Quaternius | [Poly Pizza](https://poly.pizza/m/6xtivel0gf) |
-| salmon_sashimi | Quaternius | [Poly Pizza](https://poly.pizza/m/2BeZAlQ73h) |
-| salmon_roll | Quaternius | [Poly Pizza](https://poly.pizza/m/IFy5J2ypXo) |
-| dango | Quaternius | [Poly Pizza](https://poly.pizza/m/c4iK3MOB3A) |
 | soy | Kenney | [Poly Pizza](https://poly.pizza/m/t3mJ20Q4YH) |
 | floor_wood texture | ambientCG | [WoodFloor051](https://ambientcg.com/view?id=WoodFloor051) |
 | tatami texture | ambientCG | [Tatami001](https://ambientcg.com/view?id=Tatami001) |

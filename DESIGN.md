@@ -2,7 +2,7 @@
 
 An all-you-can-eat game in 3D. Nobody cooks: you are the customer. You pick a hero, pay admission at the door and, before the room closes, finish its task. Everything you eat scores points, so the more you eat the higher you score; but a stomach gauge keeps greed honest, and past its red line a short countdown runs to the hospital.
 
-Everything here is original: the restaurants, the rooms, the tasks and the cards. The models and textures are open CC0 work by KayKit (Kay Lousberg), Quaternius (the sushi), Kenney and ambientCG, listed in `assets/licenses/CREDITS.md`. The rooms borrow the idea of kitchen levels whose layout changes how you move, from co-operative cooking games, but none of their levels, characters or look.
+Everything here is original: the restaurants, the rooms, the tasks and the cards. The models and textures are open CC0 work by KayKit (Kay Lousberg), Kenney and ambientCG, listed in `assets/licenses/CREDITS.md`; the sushi are made in code. The rooms borrow the idea of kitchen levels whose layout changes how you move, from co-operative cooking games, but none of their levels, characters or look.
 
 ## The loop
 
@@ -45,7 +45,7 @@ Stars: one for clearing the room, a second and a third for the room's score line
 | Uni Gunkan · 海胆军舰 | yellow | 22 | 18% |
 | Golden Sashimi · 金盘刺身 (on schedule) | gold | 30 | 16% |
 
-Each dish rides a plate of its colour. All numbers live in `src/rules.rs`.
+Each dish rides a plate of its colour. Plates on the belts are drawn 58 cm across, larger than life, so each sushi can be told apart from across the room. All numbers live in `src/rules.rs`.
 
 ## Heroes
 
@@ -135,7 +135,7 @@ The 3D scene fills the canvas from a high three-quarter camera that leans a litt
 
 | Where | What |
 | --- | --- |
-| Top left | Food cards with the remaining time on the belt |
+| Top left | Food cards: each dish alone, close up, with the remaining time on the belt above it and its plate's colour below |
 | Top right | Optional performance stats |
 | Over the plate in reach | A gold ring on the belt, and a bubble with the dish and the points it would score now ("can't see" in the dark) |
 | Bottom left | Two faceted gauges for fullness and task completion, with a separate coin showing the amount eaten |
@@ -144,7 +144,7 @@ The 3D scene fills the canvas from a high three-quarter camera that leans a litt
 
 ## Look
 
-Warm, chunky low-poly under toon light, with paper lanterns hanging over the belts by day and soft contact shadows round counters, pillars and stools: KayKit's kitchen and furniture on ambientCG wood, tatami and plaster, Quaternius's sushi on glazed plates, steel belts with moving slats, indigo noren over the kitchen passes, warm windows by day, lantern halos by night, the sea around the ferry. Every surface uses one shader: texture × vertex colour, a two-step sun, up to six point lights and a rim of light; the hero gets an ink outline and a soft shadow.
+Warm, chunky low-poly under toon light, with paper lanterns hanging over the belts by day and soft contact shadows round counters, pillars and stools: KayKit's kitchen and furniture on ambientCG wood, tatami and plaster, sushi shaped and painted in code on glazed plates (rice you can see the grains of, salmon with its fat lines, octopus with suckers, a prawn's striped back and tail, layered tamago in a nori band, uni heaped in a nori boat, sashimi on shiso), steel belts with moving slats, indigo noren over the kitchen passes, warm windows by day, lantern halos by night, the sea around the ferry. Every surface uses one shader: texture × vertex colour, a two-step sun, up to six point lights and a rim of light; the hero gets an ink outline and a soft shadow.
 
 ## Platform
 
