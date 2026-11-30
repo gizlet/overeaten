@@ -619,11 +619,12 @@ impl Scene {
         let p = s.perimeter();
         let n = (p / 0.85).floor().max(1.0) as i32;
         for k in 0..n {
-            let (q, nrm) = s.at(k as f32 * p / n as f32, -(rim - 0.09));
+            // Out on the edge, clear of the large plates going by.
+            let (q, nrm) = s.at(k as f32 * p / n as f32, -(rim - 0.06));
             let at = q + v3(0.0, top, 0.0);
             let yaw = nrm.x.atan2(nrm.z);
             if k % 2 == 0 {
-                put(st, a, "soy", at, yaw, 1.0, WHITE);
+                put(st, a, "soy", at, yaw + FRAC_PI_2, 0.8, WHITE);
             } else {
                 put(st, a, "bowl_small", at, yaw, 0.16, WHITE);
             }
@@ -730,11 +731,11 @@ impl Scene {
             let tangent = V2::new(-n.y, n.x) * b.dir;
             let yaw = tangent.x.atan2(tangent.y);
             let mut h = b.top() + 0.6;
-            let mut s = 1.0;
+            let mut s = ON_BELT;
             if p.age < 0.35 {
                 let k = p.age / 0.35;
                 h += (1.0 - k) * 45.0;
-                s = 0.7 + 0.3 * k;
+                s *= 0.7 + 0.3 * k;
             }
             if p.leaving > 0.0 {
                 s *= 1.0 - p.leaving;
@@ -809,7 +810,7 @@ impl Scene {
         plate_at(gl, &self.root, at, yaw, s, Some(dish), DISHES[dish].hue, seen, t);
         if near {
             let pulse = 0.5 + 0.5 * (t * 7.0).sin();
-            let rr = 0.27 + 0.02 * pulse;
+            let rr = (0.25 + 0.015 * pulse) * ON_BELT;
             let m = M4::scale(rr, 1.0, rr).then(&M4::translate(at + v3(0.0, 0.006, 0.0))).then(&self.root);
             render::blend_alpha(|| {
                 gl.draw(self.ring, None, &m, &Look { color: rgb(0xFFD54A), emissive: 1.4, ..Look::default() });
@@ -818,13 +819,21 @@ impl Scene {
     }
 }
 
+/// A plate's width in metres at scale 1, as on the cards and in the HUD.
+const PLATE: f32 = 0.42;
+/// A piece of sushi's length on such a plate.
+const FOOD: f32 = 0.36;
+/// Plates on the belts are drawn this much larger than that (58 cm), so the
+/// sushi can be told apart across the room on a handheld's screen.
+pub const ON_BELT: f32 = 1.38;
+
 /// A plate glazed in `hue`, with `dish` on it if any, placed under `root`.
 #[allow(clippy::too_many_arguments)]
 pub fn plate_at(gl: &Gl, root: &M4, at: V3, yaw: f32, s: f32, dish: Option<usize>, hue: Hue, seen: bool, t: f32) {
     let a = assets::get();
     let golden = hue == Hue::Gold;
     let plate = a.prop("plate");
-    let ps = 0.42 / plate.size().x.max(0.01) * s;
+    let ps = PLATE / plate.size().x.max(0.01) * s;
     let m = M4::scale(ps, ps, ps).then(&M4::yaw(yaw)).then(&M4::translate(at)).then(root);
     let dark = if seen { (rgb(0), 0.0) } else { (rgb(0x0C0B14), 0.82) };
     let look = Look {
@@ -849,7 +858,7 @@ pub fn food_at(gl: &Gl, root: &M4, at: V3, yaw: f32, s: f32, dish: usize, seen: 
     let a = assets::get();
     let prop = a.prop(DISHES[dish].model);
     let size = prop.size();
-    let k = 0.31 / size.x.max(size.z).max(0.01) * s;
+    let k = FOOD / size.x.max(size.z).max(0.01) * s;
     let m = M4::translate(v3(-(prop.lo.x + prop.hi.x) / 2.0, -prop.lo.y, -(prop.lo.z + prop.hi.z) / 2.0))
         .then(&M4::scale(k, k, k))
         .then(&M4::yaw(yaw + FRAC_PI_2))

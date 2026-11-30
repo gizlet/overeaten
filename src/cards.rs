@@ -27,6 +27,7 @@ fn arts() -> Vec<Art> {
     let mut v: Vec<Art> = (0..8).map(Art::Level).collect();
     v.extend((0..crate::rules::HEROES.len()).map(Art::Hero));
     v.extend((0..DISHES.len()).map(Art::Dish));
+    v.extend((0..DISHES.len()).map(Art::Food));
     v.extend([Art::Ambulance, Art::Exact, Art::Combo, Art::Empty]);
     v
 }
@@ -80,6 +81,7 @@ fn paint(gl: &Gl, heroes: &[Hero], art: Art, turn: f32, t: f32, rt: RenderTextur
         Art::Hero(_) | Art::Ambulance => (Camera { eye: v3(0.0, 1.05, 3.1), target: v3(0.0, 0.78, 0.0), fovy: 0.62 }, 1.0),
         Art::Combo => (Camera { eye: v3(0.0, 0.75, 1.1), target: v3(0.0, 0.16, 0.0), fovy: 0.6 }, 1.0),
         Art::Level(_) => (Camera { eye: v3(0.0, 0.85, 1.25), target: v3(0.0, 0.14, 0.0), fovy: 0.62 }, 1.0),
+        Art::Food(_) => (Camera { eye: v3(0.0, 0.37, 0.55), target: v3(0.0, 0.06, 0.0), fovy: 0.55 }, 1.0),
         _ => (Camera { eye: v3(0.0, 0.48, 0.72), target: v3(0.0, 0.06, 0.0), fovy: 0.58 }, 1.0),
     };
     let _ = fit;
@@ -91,6 +93,10 @@ fn paint(gl: &Gl, heroes: &[Hero], art: Art, turn: f32, t: f32, rt: RenderTextur
     gl.light(&light, cam.eye);
     match art {
         Art::Dish(d) => plate_at(gl, &spin, v3(0.0, 0.0, 0.0), 0.3, 1.0, Some(d), DISHES[d].hue, true, t),
+        Art::Food(d) => {
+            render::blend_alpha(|| gl.shadow(v3(0.0, 0.0, 0.0), 0.2, 0.12, 0.45));
+            food_at(gl, &spin, v3(0.0, 0.0, 0.0), 0.45, 1.0, d, true, t, false);
+        }
         Art::Hero(i) => {
             let hero = &heroes[i];
             let m = hero.place(v3(0.0, 0.0, 0.0), 0.35, 1.55).then(&spin);

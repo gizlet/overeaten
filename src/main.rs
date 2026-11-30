@@ -37,6 +37,7 @@ mod save;
 mod scene;
 mod screens;
 mod stats;
+mod sushi;
 mod tasks;
 mod text;
 mod ui;

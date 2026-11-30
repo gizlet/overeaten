@@ -83,7 +83,7 @@ OVEREATEN_CAPTURE=$PWD/shots/night.png OVEREATEN_SCENE=dining OVEREATEN_LEVEL=6 
 
 ## Models and textures
 
-Every model and texture is CC0 (public domain) and listed with its author and source in [assets/licenses/CREDITS.md](assets/licenses/CREDITS.md):
+Every model and texture from outside is CC0 (public domain) and listed with its author and source in [assets/licenses/CREDITS.md](assets/licenses/CREDITS.md):
 
 | What | From |
 | --- | --- |
@@ -91,10 +91,12 @@ Every model and texture is CC0 (public domain) and listed with its author and so
 | Cushions, low tables, plants, lamps, pictures | [KayKit Furniture Bits](https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0) |
 | Lanterns | [KayKit Halloween Bits](https://github.com/KayKit-Game-Assets/KayKit-Halloween-Bits-1.0) |
 | All six visitors and the chef | [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0) and [Skeletons](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0) |
-| The sushi | Quaternius, from [Poly Pizza](https://poly.pizza/search/sushi); the soy dish by Kenney |
+| The soy dish | Kenney, from [Poly Pizza](https://poly.pizza/m/t3mJ20Q4YH) |
 | Wood floor, tatami, deck planks, plaster, counter wood | [ambientCG](https://ambientcg.com) |
 
 `scripts/assets.py fetch` downloads the sources, pinned to KayKit commits, Poly Pizza files and ambientCG releases, and checks them against `scripts/assets.lock.json`; `scripts/assets.py bake` writes what the game loads: `assets/models/props.mesh` (every static model flattened into textured parts, see `src/mesh.rs`), `assets/heroes/*.glb` (the KayKit characters, and the chef made from the Barbarian, with only the 14 animations the game plays), `assets/textures/` (atlases and tiling materials at 512 px, with `sips` on macOS) and the licenses. The baked files are committed, so building does not need the script. The belt, the counters, the walls, the doors, the bridge and the deck are built in code from the floor plans.
+
+The seven sushi are made in code too (`src/sushi.rs`): smooth meshes for the rice, the draped slices, the nori band and boat, the uni lobes and the sashimi on shiso, painted from a 512 px atlas drawn at start-up (rice grains, salmon fat lines, tuna grain, octopus skin and suckers, prawn stripes and tail, tamago layers, nori, uni, shiso, wasabi and daikon). Each piece is one mesh on one texture, so a plate costs one draw for the plate and one for the sushi. Plates on the belts are drawn at 58 cm, larger than life, so the sushi can be told apart across the room on a 640×480 screen.
 
 ## Run on Gizlet OS
 
@@ -104,8 +106,8 @@ Install Python 3.11 or newer, [zig](https://ziglang.org), and the Rust `aarch64-
 
 ```sh
 GIZLET_RAYLIB_LIB=/path/to/folder/with/libraylib.so scripts/package.sh
-scp dist/io.gizlet.overeaten-0.2.4-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
-ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.4-aarch64-unknown-linux-gnu-lite.gzl
+scp dist/io.gizlet.overeaten-0.2.6-aarch64-unknown-linux-gnu-lite.gzl root@DEVICE:/tmp/
+ssh root@DEVICE gizlet install /tmp/io.gizlet.overeaten-0.2.6-aarch64-unknown-linux-gnu-lite.gzl
 ```
 
 Press FN to quit. On the handheld, the 3D scene renders once at 480×360 and scales up while the HUD keeps its native resolution. The room geometry is batched by texture, point lights are evaluated per vertex, and lantern halos share a batch. Rayon workers calculate character poses and skinning in parallel, then the main thread uploads them to alternating GPU buffers. Text atlases rasterize only the new glyphs a screen or banner needs at each size. Press Y to see frame times and geometry counts.
@@ -131,7 +133,8 @@ Gizlet Store validation. Rerun the original CI run to retry a failed release.
 | `src/render.rs` | Toon shader with point lights, ink outlines, shadows, halos, the holographic card shader and the 3D camera |
 | `src/hero.rs` | Loading the KayKit characters, blending animations, CPU skinning and the growing belly |
 | `src/mesh.rs` | The model pack, a mesh builder and the belt's shapes |
-| `src/cards.rs` | 3D card portraits and the card faces and backs |
+| `src/sushi.rs` | The seven sushi, shaped in code, and their painted atlas |
+| `src/cards.rs` | 3D card portraits (and the sushi on the food cards) and the card faces and backs |
 | `src/screens.rs`, `src/ui.rs` | Drawing each screen, the HUD and the stats panel |
 | `src/assets.rs` | Loading models, textures and sounds |
 | `src/stats.rs` | CPU, memory, temperature and clock readings (from gizlet/little-prince) |

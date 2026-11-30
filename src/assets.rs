@@ -1,10 +1,11 @@
 //! Models, textures and sounds, loaded once after the window opens.
 //!
-//! The models come from `assets/models/props.mesh` (KayKit, Poly Pizza; see
+//! The models come from `assets/models/props.mesh` (KayKit, Kenney; see
 //! `assets/licenses/CREDITS.md`), the tiling materials from ambientCG, the
-//! heroes from `assets/heroes/`. A few textures are made in code: the belt's
-//! slats, water, shoji paper and the kitchen curtain. The sounds are Tidewheel
-//! Sushi's. Everything is found under `assets/` in the app's folder:
+//! heroes from `assets/heroes/`. The sushi and their atlas are made in code
+//! (`src/sushi.rs`), and so are a few more textures: the belt's slats, water,
+//! shoji paper and steel. The sounds are Tidewheel Sushi's. Everything is
+//! found under `assets/` in the app's folder:
 //! `GIZLET_APP_DIR` on Gizlet OS, else next to the program, else the working
 //! directory (`cargo run`).
 
@@ -125,6 +126,26 @@ fn hash(x: f32, y: f32) -> f32 {
     h - h.floor()
 }
 
+/// The sushi atlas, with mipmaps so that the grain of rice and the lines of
+/// fat blend smoothly on the far side of the room.
+fn sushi_atlas() -> Texture2D {
+    let mut px = crate::sushi::atlas();
+    let size = crate::sushi::ATLAS as i32;
+    unsafe {
+        let img = ffi::Image {
+            data: px.as_mut_ptr().cast(),
+            width: size,
+            height: size,
+            mipmaps: 1,
+            format: ffi::PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 as i32,
+        };
+        let mut t = ffi::LoadTextureFromImage(img);
+        ffi::GenTextureMipmaps(&mut t);
+        ffi::SetTextureFilter(t, ffi::TextureFilter::TEXTURE_FILTER_TRILINEAR as i32);
+        t
+    }
+}
+
 /// Loads everything; call once after `InitWindow` (and `InitAudioDevice` for sounds).
 pub fn load(audio: bool) -> Result<(), String> {
     let dir = root().join("assets");
@@ -185,6 +206,7 @@ pub fn load(audio: bool) -> Result<(), String> {
             ((200.0 * k) as u8, (206.0 * k) as u8, (212.0 * k) as u8, 255)
         }),
     );
+    let sushi = add("sushi", sushi_atlas());
     let mut props = HashMap::new();
     for (name, parts) in pack.models {
         let meshes = parts
@@ -207,6 +229,12 @@ pub fn load(audio: bool) -> Result<(), String> {
             p
         });
         props.insert(name, Prop { meshes, parts: parts.collect(), lo, hi });
+    }
+    for (name, b) in crate::sushi::models() {
+        let mesh = b.upload(false);
+        let part = Part { tex: Some(sushi), pos: b.pos, nrm: b.nrm, uv: b.uv, col: b.col, idx: b.idx };
+        let (lo, hi) = bounds(std::slice::from_ref(&part));
+        props.insert(name.to_string(), Prop { meshes: vec![(mesh, Some(sushi))], parts: vec![part], lo, hi });
     }
     let sounds = audio.then(|| {
         let s = |n: &str| unsafe { ffi::LoadSound(cstr(&dir.join("audio").join(n)).as_ptr()) };

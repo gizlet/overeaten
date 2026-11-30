@@ -113,7 +113,7 @@ pub const DISHES: [Dish; KINDS] = [
     },
     Dish {
         name: Text::new("海胆军舰", "Uni Gunkan"),
-        model: "uni_roll",
+        model: "uni_gunkan",
         hue: Hue::Yellow,
         value: 22,
         fullness: 18,
@@ -526,6 +526,8 @@ pub enum Art {
     Level(usize),
     Hero(usize),
     Dish(usize),
+    /// A dish alone, close up, for the food cards above the dining room.
+    Food(usize),
     Ambulance,
     Exact,
     Combo,

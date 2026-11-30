@@ -600,7 +600,7 @@ fn food_cards(app: &App, r: &Round) {
             gfx::glow(x + CARD_W / 2.0, y + CARD_H / 2.0, 46.0, fade(GOLD, 0.45));
         }
         let golden = c.dish == GOLDEN;
-        let pic = app.portraits.get(Art::Dish(c.dish));
+        let pic = app.portraits.get(Art::Food(c.dish));
         gfx::transformed(x + CARD_W / 2.0, y + CARD_H / 2.0, 0.0, sx, 1.0, || {
             let (x, y, w, h) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W, CARD_H);
             rrect(x + 2.0, y + 4.0, w, h, 9.0, fade(INK, 0.35 * a));

@@ -92,16 +92,8 @@ ANIMS = [
 ]
 
 # Poly Pizza models (all CC0 1.0), as (name in the game, page, creator, file id).
+# The sushi themselves are made in code (`src/sushi.rs`).
 POLY = [
-    ("salmon_nigiri", "wM171KITJX", "Quaternius", "da378858-b019-4877-b4ce-f2a4ef9ff2e0"),
-    ("maguro_nigiri", "PWAQTFyAyc", "Quaternius", "672c2c39-a9f6-4069-8af4-bf4a48f384ac"),
-    ("octopus_nigiri", "ZInAhXSRBG", "Quaternius", "c3035904-b8a5-4a74-b0c0-3ecce439104f"),
-    ("ebi_nigiri", "C1EqYHLk95", "Quaternius", "7156fa3c-1e14-4938-905b-57bdf887686b"),
-    ("tamago_nigiri", "ghaDsCFZU8", "Quaternius", "d6cd96b4-1a33-44aa-804b-aedde9867a0e"),
-    ("uni_roll", "6xtivel0gf", "Quaternius", "d72172b8-3e58-4663-b880-5d3eb2aebd40"),
-    ("salmon_sashimi", "2BeZAlQ73h", "Quaternius", "7db94500-7f2f-470c-a9e9-b3435a18bafc"),
-    ("salmon_roll", "IFy5J2ypXo", "Quaternius", "6176076f-af4c-477e-944c-7e0edb35483d"),
-    ("dango", "c4iK3MOB3A", "Quaternius", "080178d0-b264-453e-b217-e5c29a15de92"),
     ("soy", "t3mJ20Q4YH", "Kenney", "1d9a7303-2313-4257-bfff-ca64afb79d37"),
 ]
 
