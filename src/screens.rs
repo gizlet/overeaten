@@ -395,11 +395,10 @@ fn levels(app: &App) {
     ui::prompts(&[(a, "GO"), (b, "←")], true);
 }
 
-/// The ticket over the chosen stop: the room's picture and name, its tasks
-/// as icons and GO.
+/// The ticket over the chosen stop: the room's picture, tasks and GO.
 fn level_ticket(app: &App, i: usize, cx: f32) {
     let d = &LEVELS[i];
-    let (w, h) = (250.0, 118.0);
+    let (w, h) = (464.0, 144.0);
     let pop = gfx::ease_back((app.screen_t / 0.3).min(1.0));
     let x = (cx - w / 2.0).clamp(gfx::edges().0 + 10.0, gfx::edges().2 - w - 10.0);
     let (sx, sy) = stop_at(i);
@@ -417,27 +416,24 @@ fn level_ticket(app: &App, i: usize, cx: f32) {
         let px = (cx - (cx - w / 2.0).clamp(gfx::edges().0 + 10.0, gfx::edges().2 - w - 10.0)) + x;
         gfx::tri((px - 10.0, h + y - 1.0), (px + 10.0, h + y - 1.0), (px, h + y + 12.0), WHITE);
         // The room's picture.
-        rrect(x + 10.0, y + 10.0, 104.0, 98.0, 9.0, rgb(0xF4D9B8));
+        rrect(x + 10.0, y + 10.0, 104.0, 124.0, 9.0, rgb(0xF4D9B8));
         if let Some(p) = app.portraits.get(Art::Level(i)) {
-            cards::blit(p, x + 10.0, y + 12.0, 104.0, 95.0, true, WHITE);
+            cards::blit(p, x + 10.0, y + 24.0, 104.0, 95.0, true, WHITE);
         }
         // The room's name, then its tasks.
-        gfx::text(d.name.get(app.lang), x + 124.0, y + 10.0, 16.0, INK, Align::Left);
-        let mut goals: Vec<&Goal> = vec![&d.main];
-        goals.extend(app.ticket_goals.iter());
-        for (k, g) in goals.iter().take(3).enumerate() {
-            let gx = x + 140.0 + k as f32 * 36.0;
-            goal_icon(g, gx, y + 50.0, 12.0, State::Open);
+        gfx::text(d.name.get(app.lang), x + 126.0, y + 10.0, 18.0, INK, Align::Left);
+        for (row, goal) in std::iter::once(&d.main).chain(&app.ticket_goals).enumerate() {
+            goal_line(app, goal, State::Open, x + 126.0, y + 41.0 + row as f32 * 23.0, w - 140.0, INK);
         }
         let open = app.save.level_open(i);
-        let (bx, by, bw, bh) = (x + 124.0, y + 74.0, 114.0, 34.0);
+        let (bx, by, bw, bh) = (x + w - 104.0, y + 107.0, 90.0, 26.0);
         if open {
             let pulse = 1.0 + 0.04 * (app.t * 6.0).sin();
             gfx::transformed(bx + bw / 2.0, by + bh / 2.0, 0.0, pulse, pulse, || {
                 rrect(-bw / 2.0 + 1.0, -bh / 2.0 + 4.0, bw, bh, bh / 2.0, rgb(0x2F7A2F));
                 rrect(-bw / 2.0, -bh / 2.0, bw, bh, bh / 2.0, rgb(0x5BC24A));
                 rrect(-bw / 2.0 + 6.0, -bh / 2.0 + 4.0, bw - 12.0, bh / 2.0 - 4.0, 6.0, fade(WHITE, 0.35));
-                sticker_text("GO", 0.0, -14.0, 24.0, WHITE, Align::Center);
+                sticker_text("GO", 0.0, -11.0, 19.0, WHITE, Align::Center);
             });
         } else {
             rrect(bx, by, bw, bh, bh / 2.0, rgb(0x8A8494));
@@ -456,6 +452,14 @@ fn dining(app: &App) {
     if let Some(sel) = app.paused {
         pause(app, sel);
     }
+}
+
+fn goal_line(app: &App, goal: &Goal, state: State, x: f32, y: f32, width: f32, color: Color) {
+    goal_icon(goal, x + 9.0, y, 7.0, state);
+    let label = goal.text(app.lang);
+    let size = 15.0;
+    let size = size * ((width - 23.0) / gfx::measure(&label, size)).min(1.0);
+    gfx::text(&label, x + 23.0, y - size / 2.0, size, color, Align::Left);
 }
 
 /// The food cards in the top left: one for each plate on a belt, oldest
@@ -706,8 +710,11 @@ fn belly_ring(app: &App, r: &Round, x: f32, y: f32) {
         }
     }
     disc_light(x, y);
-    let s = 1.0 + 0.14 * pulse;
-    gfx::transformed(x, y, 0.0, s, s, || bold_number(&format!("{:.0}%", shown), 0.0, 0.0, 18.0, WHITE));
+    let scale = 1.0 + 0.08 * pulse;
+    let label = format!("{shown:.0}%");
+    gfx::transformed(x, y, 8.0, scale, scale, || {
+        bold_number(&label, 0.0, 0.0, 21.0, WHITE);
+    });
 }
 
 /// The meal's tasks as segments of the band: the room's task fills as it
@@ -750,8 +757,10 @@ fn task_disc(app: &App, r: &Round, x: f32, y: f32) {
         gfx::poly_ring(x, y, SIDES, BAND.0, BAND.1, 0.0, a - 4.0, a + 4.0, rgb(0x3B3050));
     }
     disc_light(x, y);
-    let c = if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.5) } else { WHITE };
-    bold_number(&format!("{done}/{n}"), x, y, 17.0, c);
+    let color = if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.5) } else { WHITE };
+    gfx::transformed(x, y, 5.0, 1.0, 1.0, || {
+        bold_number(&format!("{done}/{n}"), 0.0, 0.0, 23.0, color);
+    });
 }
 
 /// A task's kind as a round sticker of radius `r`: lit while open or done,
@@ -879,10 +888,13 @@ fn money(app: &App, r: &Round, x: f32, y: f32) {
         size *= COIN * 1.35 / w;
     }
     let bump = 1.0 + app.bump_score * 0.12 + app.paid_flash * 0.3;
-    gfx::transformed(x, y, -6.0, bump, bump, || {
+    let coin_angle = -6.0;
+    gfx::transformed(x, y, coin_angle, bump, bump, || {
         gfx::circle(1.5, COIN * 0.2 + 5.0, COIN, fade(INK, 0.3));
         coin_face(COIN);
-        bold_number(&label, 0.0, 0.0, size, WHITE);
+        gfx::transformed(0.0, 0.0, 11.0 - coin_angle, 1.0, 1.0, || {
+            bold_number(&label, 0.0, 0.0, size, WHITE);
+        });
     });
     // The combo: a flame and its multiplier, burning down, over the coin.
     if r.combo >= 2 && r.combo_left() > 0.0 {
@@ -970,19 +982,27 @@ fn clock(app: &App, r: &Round) {
 }
 
 fn pause(app: &App, sel: usize) {
+    let Some(round) = &app.round else { return };
     cover(fade(INK, 0.6));
     let items = app.pause_items();
-    let h = 90.0 + items.len() as f32 * 40.0;
-    ui::panel(170.0, 240.0 - h / 2.0, 300.0, h);
-    gfx::text(app.tr(tx::PAUSED), 320.0, 240.0 - h / 2.0 + 14.0, 28.0, CREAM, Align::Center);
-    for (i, it) in items.iter().enumerate() {
-        let y = 240.0 - h / 2.0 + 60.0 + i as f32 * 40.0;
-        if i == sel {
+    let menu_offset = 65.0 + (1 + round.goals.len()) as f32 * 25.0;
+    let height = menu_offset + items.len() as f32 * 40.0 + 12.0;
+    let top = 240.0 - height / 2.0;
+    ui::panel(116.0, top, 408.0, height);
+    gfx::text(app.tr(tx::PAUSED), 320.0, top + 14.0, 28.0, CREAM, Align::Center);
+    let goals = std::iter::once((&round.def().main, round.main_state))
+        .chain(round.goals.iter().zip(round.goal_state.iter().copied()));
+    for (row, (goal, state)) in goals.enumerate() {
+        goal_line(app, goal, state, 136.0, top + 62.0 + row as f32 * 25.0, 368.0, CREAM);
+    }
+    for (index, item) in items.iter().enumerate() {
+        let y = top + menu_offset + index as f32 * 40.0;
+        if index == sel {
             rrect(196.0, y, 248.0, 34.0, 17.0, MUSTARD);
         }
-        gfx::text(it.get(app.lang), 320.0, y + 6.0, 20.0, if i == sel { INK } else { CREAM }, Align::Center);
+        gfx::text(item.get(app.lang), 320.0, y + 6.0, 20.0, if index == sel { INK } else { CREAM }, Align::Center);
     }
-    gfx::text(app.tr(tx::QUIT_HINT), 320.0, 240.0 + h / 2.0 + 10.0, 15.0, fade(CREAM, 0.8), Align::Center);
+    gfx::text(app.tr(tx::QUIT_HINT), 320.0, top + height + 10.0, 15.0, fade(CREAM, 0.8), Align::Center);
 }
 
 // ---- The bill ----------------------------------------------------------------

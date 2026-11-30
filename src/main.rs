@@ -253,10 +253,13 @@ fn setup_capture(app: &mut App, c: &input::Controls) -> u32 {
             }
         }
         "icon" => app.icon = true,
-        "dining" | "danger" | "result" => {
+        "dining" | "danger" | "pause" | "result" => {
             app.go(Screen::Levels);
             app.start_meal();
             app.fast_forward(if scene == "result" { f32::MAX } else { at }, c);
+            if scene == "pause" {
+                app.paused = Some(0);
+            }
             if scene == "danger" {
                 if let Some(r) = &mut app.round {
                     r.fullness = rules::RULES.red_line + 9.0;
