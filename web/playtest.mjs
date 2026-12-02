@@ -45,7 +45,10 @@ try {
   await press("m");
   if (await savedLanguage() === firstLanguage) throw Error("Language was not restored after reload");
   const toggle = page.locator("#key-labels");
+  await page.keyboard.down("w");
   await toggle.click();
+  await page.keyboard.up("w");
+  await page.locator('[data-button="up"].pressed').waitFor({ state: "detached" });
   await page.locator('[data-button="a"] kbd').waitFor({ state: "visible" });
   if (await page.locator("[data-button] kbd:visible").count() !== 12) throw Error("Missing button labels");
   await toggle.press("Enter");
