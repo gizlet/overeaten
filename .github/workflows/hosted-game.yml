@@ -1,0 +1,25 @@
+name: Hosted game sample
+on:
+  pull_request:
+    paths:
+      - hosted/**
+      - src/**
+      - scripts/dev.sh
+      - .github/workflows/hosted-game.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  game:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-unknown-unknown
+      - run: ./scripts/dev.sh test-hosted
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hosted-overeaten
+          path: dist/hosted/overeaten.wasm
+          if-no-files-found: error
