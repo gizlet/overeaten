@@ -1004,14 +1004,15 @@ fn pause(app: &App, sel: usize) {
     for (row, (goal, state)) in goals.enumerate() {
         goal_line(app, goal, state, Some(&round.tally), 136.0, top + 62.0 + row as f32 * 25.0, 368.0, CREAM);
     }
+    gfx::ui_glyphs([tx::CONTINUE, tx::SETTLE, tx::LEAVE, tx::QUIT_HINT].iter().flat_map(|t| [t.zh, t.en]));
     for (index, item) in items.iter().enumerate() {
         let y = top + menu_offset + index as f32 * 40.0;
         if index == sel {
-            rrect(196.0, y, 248.0, 34.0, 17.0, MUSTARD);
+            gfx::ui_rrect(196.0, y, 248.0, 34.0, 17.0, MUSTARD);
         }
-        gfx::text(item.get(app.lang), 320.0, y + 6.0, 20.0, if index == sel { INK } else { CREAM }, Align::Center);
+        gfx::ui_text(item.get(app.lang), 320.0, y + 6.0, 20.0, if index == sel { INK } else { CREAM }, Align::Center);
     }
-    gfx::text(app.tr(tx::QUIT_HINT), 320.0, top + height + 10.0, 15.0, fade(CREAM, 0.8), Align::Center);
+    gfx::ui_text(app.tr(tx::QUIT_HINT), 320.0, top + height + 10.0, 15.0, fade(CREAM, 0.8), Align::Center);
 }
 
 // ---- The bill ----------------------------------------------------------------
