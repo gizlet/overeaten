@@ -27,6 +27,8 @@ mod game;
 mod gfx;
 mod hero;
 mod input;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+mod input_config;
 mod level;
 mod m3;
 mod mesh;
