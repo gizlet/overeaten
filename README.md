@@ -88,7 +88,7 @@ cargo test    # belts, doors, paths, tasks, eating, combos, hospital, heroes, sa
 
 ### Screenshots
 
-`OVEREATEN_CAPTURE` renders one frame to a PNG and exits. Scenes are `title`, `heroes`, `levels`, `dining`, `danger`, `result`, `album`, `card` and `icon`; `OVEREATEN_LEVEL` (1–8) and `OVEREATEN_HERO` (1–6) choose the room and hero, `OVEREATEN_AT` the seconds into the meal (played by the autopilot), and `OVEREATEN_BOOK` and `OVEREATEN_CARD` the album page and card.
+`OVEREATEN_CAPTURE` renders one frame to a PNG and exits. Scenes are `title`, `heroes`, `levels`, `dining`, `danger`, `pause`, `result`, `album`, `card` and `icon`; `OVEREATEN_LEVEL` (1–8) and `OVEREATEN_HERO` (1–6) choose the room and hero, `OVEREATEN_AT` the seconds into the meal (played by the autopilot), and `OVEREATEN_BOOK` and `OVEREATEN_CARD` the album page and card.
 
 ```sh
 OVEREATEN_CAPTURE=$PWD/shots/night.png OVEREATEN_SCENE=dining OVEREATEN_LEVEL=6 OVEREATEN_AT=30 \
@@ -117,6 +117,8 @@ The seven sushi are made in code too (`src/sushi.rs`): smooth meshes for the ric
 On the device the game links Gizlet runtime 1's `libraylib.so.600` (DRM, OpenGL ES 3) and reads the handheld's controls from evdev. `scripts/package.sh` builds the application and writes its `.gzl` package.
 
 The game uses `GizletSans-Bold.ttf` from `GIZLET_FONT_DIR` when available. Older Runtime images and desktop builds use the bundled Noto Sans SC Bold font.
+
+The pause menu's entries, its selection and the FN hint are drawn by [rayui v0.1.1](https://github.com/gizlet/rayui/releases/tag/v0.1.1)'s painter on the same 640×480 canvas. When `GIZLET_FONT_DIR` holds the Runtime's `GizletSans-Regular.ttf` and `GizletSans-Bold.ttf` pair, rayui measures and draws their text in Gizlet Sans Bold. Without the pair rayui would switch to its own bundled faces, so the menu text keeps the game's atlas and Noto Sans SC Bold, as in the rest of the game; the selection is drawn by rayui either way. To preview the rayui text on a desktop, set `GIZLET_FONT_DIR` to a folder with the pair and capture the `pause` scene or press Start during a meal.
 
 Install Python 3.11 or newer, [zig](https://ziglang.org), and the Rust `aarch64-unknown-linux-gnu` target. Build runtime 1's `libraylib.so` in [gizlet/os](https://github.com/gizlet/os) with `bazel build --config=r36s //runtime:raylib`.
 
@@ -154,7 +156,7 @@ Gizlet Store validation. Rerun the original CI run to retry a failed release.
 | `src/screens.rs`, `src/ui.rs` | Drawing each screen, the HUD and the stats panel |
 | `src/assets.rs` | Loading models, textures and sounds |
 | `src/stats.rs` | CPU, memory, temperature and clock readings (from gizlet/little-prince) |
-| `src/gfx.rs`, `src/fx.rs` | The 640×480 canvas, shapes, text atlases; particles, floating numbers, banners and shake |
+| `src/gfx.rs`, `src/fx.rs` | The 640×480 canvas, shapes, text atlases and interface text through rayui; particles, floating numbers, banners and shake |
 | `src/input.rs`, `src/evdev.rs` | Keyboard, gamepads and, on Gizlet OS, the handheld's evdev devices |
 | `src/save.rs` | Stars, best scores, cards and the hero in `GIZLET_SAVE_DIR/progress.txt` |
 | `src/text.rs` | Interface strings in Chinese and English |
@@ -164,4 +166,4 @@ Gizlet Store validation. Rerun the original CI run to retry a failed release.
 
 ## License
 
-Code under MIT, see [LICENSE](LICENSE). Models and textures are CC0, see [assets/licenses](assets/licenses). The sounds come from [Tidewheel Sushi](https://github.com/gizlet/tidewheel-sushi) by the same author. The font is Noto Sans SC Bold under the SIL Open Font License 1.1 ([assets/fonts/noto_ofl.txt](assets/fonts/noto_ofl.txt)).
+Code under MIT, see [LICENSE](LICENSE). Models and textures are CC0, see [assets/licenses](assets/licenses). The sounds come from [Tidewheel Sushi](https://github.com/gizlet/tidewheel-sushi) by the same author. The font is Noto Sans SC Bold under the SIL Open Font License 1.1 ([assets/fonts/noto_ofl.txt](assets/fonts/noto_ofl.txt)). [rayui](https://github.com/gizlet/rayui) is MIT and embeds Inter and Space Grotesk (SIL Open Font License 1.1) and Droid Sans Fallback (Apache 2.0); packages and the web build carry these notices in `licenses/`.
