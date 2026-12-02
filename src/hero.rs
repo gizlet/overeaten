@@ -541,6 +541,9 @@ impl Rig {
 /// the R36S's four cores leaves one for the audio thread and the GPU driver.
 /// 1 skins on the main thread.
 pub fn threads() -> usize {
+    if cfg!(target_os = "emscripten") {
+        return 1;
+    }
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| std::env::var("OVEREATEN_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1))
 }

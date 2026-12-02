@@ -5,3 +5,6 @@
 *.glb filter=lfs diff=lfs merge=lfs -text
 *.mesh filter=lfs diff=lfs merge=lfs -text
 /assets/icon.png !filter !diff !merge -text
+/store/** !filter !diff !merge
+*.sh text eol=lf
+scripts/zig-cc text eol=lf

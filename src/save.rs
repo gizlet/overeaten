@@ -12,6 +12,12 @@ use std::path::PathBuf;
 
 const FILE: &str = "progress.txt";
 
+#[cfg(target_os = "emscripten")]
+unsafe extern "C" {
+    fn ove_restore_save();
+    fn ove_flush_save() -> i32;
+}
+
 /// Retired cards and what they became. The old ids stay in the file.
 const LEGACY: [(&str, &[&str]); 9] = [
     ("sushi.golden", &["dish.golden"]),
@@ -46,10 +52,27 @@ fn unlock_all() -> bool {
 
 impl Save {
     pub fn load() -> Save {
-        let dir = std::env::var_os("GIZLET_SAVE_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("save"));
+        #[cfg(target_os = "emscripten")]
+        unsafe { ove_restore_save() };
+        let explicit = std::env::var_os("GIZLET_SAVE_DIR");
+        let use_legacy = explicit.is_none() && cfg!(any(target_os = "macos", windows));
+        let dir = explicit.map(PathBuf::from).or_else(|| {
+            if cfg!(target_os = "macos") {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support/io.gizlet.overeaten"))
+            } else if cfg!(windows) {
+                std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("Overeaten/saves"))
+            } else { None }
+        }).unwrap_or_else(|| PathBuf::from("save"));
         let mut s = Save { dir, ..Save::default() };
-        if let Ok(text) = std::fs::read_to_string(s.dir.join(FILE)) {
-            s.parse(&text);
+        match std::fs::read_to_string(s.dir.join(FILE)) {
+            Ok(text) => s.parse(&text),
+            Err(error) if use_legacy && error.kind() == std::io::ErrorKind::NotFound => {
+                if let Ok(text) = std::fs::read_to_string(PathBuf::from("save").join(FILE)) {
+                    s.parse(&text);
+                    s.store();
+                }
+            }
+            _ => {}
         }
         s
     }
@@ -151,6 +174,8 @@ impl Save {
         let ok = std::fs::create_dir_all(&self.dir).is_ok()
             && std::fs::write(&tmp, self.render()).is_ok()
             && std::fs::rename(&tmp, self.dir.join(FILE)).is_ok();
+        #[cfg(target_os = "emscripten")]
+        let ok = ok && unsafe { ove_flush_save() == 1 };
         self.failed = !ok;
         if !ok {
             eprintln!("overeaten: could not save to {}", self.dir.display());

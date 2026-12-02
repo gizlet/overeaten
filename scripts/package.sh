@@ -8,8 +8,13 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$root/dist/overeaten}
-target=aarch64-unknown-linux-gnu
+target=${2:-aarch64-unknown-linux-gnu}
+python=${PYTHON:-python3}
+cd "$root"
+version=$("$python" -c 'import tomllib; print(tomllib.load(open("gizlet.toml", "rb"))["version"])')
+export GIZLET_APP_VERSION="$version"
 
+if [ "$target" = aarch64-unknown-linux-gnu ]; then
 : "${GIZLET_RAYLIB_LIB:?set GIZLET_RAYLIB_LIB to the folder holding runtime 1 libraylib.so}"
 [ -f "$GIZLET_RAYLIB_LIB/libraylib.so" ] || { echo "no libraylib.so in $GIZLET_RAYLIB_LIB" >&2; exit 1; }
 
@@ -21,16 +26,19 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$root/scripts/zig-cc"
 export CC_aarch64_unknown_linux_gnu="$root/scripts/zig-cc"
 export BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu="-isystem $inc/aarch64-linux-gnu -isystem $inc/generic-glibc -isystem $inc/any-linux-any"
 
-cd "$root"
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("gizlet.toml", "rb"))["version"])')
-GIZLET_APP_VERSION="$version" cargo build --release --locked --target "$target" --features gizlet-os
+cargo build --release --locked --target "$target" --features gizlet-os
+else
+    cargo build --release --locked --target "$target"
+fi
 
 rm -rf "$out"
 mkdir -p "$out/bin" "$out/licenses"
-cp "target/$target/release/overeaten" "$out/bin/overeaten"
+binary=overeaten
+[ "$target" != x86_64-pc-windows-msvc ] || binary=overeaten.exe
+cp "target/$target/release/$binary" "$out/bin/$binary"
 mkdir -p "$out/assets"
 cp -R assets/models assets/heroes assets/textures assets/audio "$out/assets/"
 cp LICENSE "$out/licenses/overeaten-MIT.txt"
 cp assets/fonts/noto_ofl.txt "$out/licenses/noto-sans-sc-OFL.txt"
 cp assets/licenses/* "$out/licenses/"
-python3 scripts/pack.py "$out" "$target"
+"$python" scripts/pack.py "$out" "$target"

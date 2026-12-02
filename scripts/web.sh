@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${EMSDK:?Activate Emscripten 7.0.1 with emsdk_env.sh first}"
+target=wasm32-unknown-emscripten
+sysroot="$EMSDK/upstream/emscripten/cache/sysroot"
+export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
+export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
+export EMCC_CFLAGS="-sUSE_GLFW=3"
+mkdir -p dist/web
+cargo rustc --release --locked --target "$target" --bin overeaten -- \
+  -C link-arg=--js-library -C "link-arg=$PWD/web/saves.js" \
+  -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
+  -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
+  -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
+  -C link-arg=--preload-file -C link-arg=assets/models@/assets/models \
+  -C link-arg=--preload-file -C link-arg=assets/heroes@/assets/heroes \
+  -C link-arg=--preload-file -C link-arg=assets/textures@/assets/textures \
+  -C link-arg=--preload-file -C link-arg=assets/audio@/assets/audio
+cp "target/$target/release/overeaten.js" "target/$target/release/overeaten.wasm" dist/web/
+cp "$(dirname "$(find "target/$target/release" -name '*.data' -print -quit)")/"*.data dist/web/
+cp web/index.html web/player.js web/handheld.js web/handheld.css dist/web/
+mkdir -p dist/web/licenses
+cp LICENSE assets/fonts/noto_ofl.txt assets/licenses/* dist/web/licenses/

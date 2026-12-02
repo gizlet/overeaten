@@ -1,5 +1,5 @@
 id = "io.gizlet.overeaten"
-version = "0.2.8"
+version = "0.3.0"
 name = "Overeaten"
 kind = "app"
 category = "game"
@@ -9,6 +9,13 @@ color = "#B04B43"
 license = "MIT"
 runtime = 1
 icon = "assets/icon.png"
+web_play = true
+cover = "store/cover.jpg"
+screenshots = ["store/dining.png", "store/heroes.png", "store/result.png"]
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
 
 [names]
 zh-CN = "自助大胃王"
@@ -20,3 +27,43 @@ zh-CN = "3D 自助餐游戏：选个主角、付门票进店，在转转寿司�
 target = "aarch64-unknown-linux-gnu"
 tier = "lite"
 entry = "bin/overeaten"
+
+[[packages]]
+target = "aarch64-apple-darwin"
+tier = "full"
+entry = "bin/overeaten"
+
+[[packages]]
+target = "x86_64-apple-darwin"
+tier = "full"
+entry = "bin/overeaten"
+
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "full"
+entry = "bin/overeaten.exe"
+
+[[controls]]
+button = "dpad"
+action = "Walk or choose"
+actions = { zh-CN = "移动或选择" }
+
+[[controls]]
+button = "a"
+action = "Take a plate or confirm"
+actions = { zh-CN = "拿一盘或确认" }
+
+[[controls]]
+button = "b"
+action = "Go back"
+actions = { zh-CN = "返回" }
+
+[[controls]]
+button = "start"
+action = "Pause or settle the bill"
+actions = { zh-CN = "暂停或结账" }
+
+[[controls]]
+button = "select"
+action = "Change language"
+actions = { zh-CN = "切换语言" }
