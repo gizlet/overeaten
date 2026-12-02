@@ -102,6 +102,8 @@ The seven sushi are made in code too (`src/sushi.rs`): smooth meshes for the ric
 
 On the device the game links Gizlet runtime 1's `libraylib.so.600` (DRM, OpenGL ES 3) and reads the handheld's controls from evdev. `scripts/package.sh` builds the application and writes its `.gzl` package.
 
+The game uses `GizletSans-Bold.ttf` from `GIZLET_FONT_DIR` when available. Older Runtime images and desktop builds use the bundled Noto Sans SC Bold font.
+
 Install Python 3.11 or newer, [zig](https://ziglang.org), and the Rust `aarch64-unknown-linux-gnu` target. Build runtime 1's `libraylib.so` in [gizlet/os](https://github.com/gizlet/os) with `bazel build --config=r36s //runtime:raylib`.
 
 ```sh
