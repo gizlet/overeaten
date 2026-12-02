@@ -46,7 +46,9 @@ Requirements: [rustup](https://rustup.rs), CMake (raylib-sys builds raylib for t
 cargo run --release
 ```
 
-| Keys | Button | |
+The macOS and Windows Store builds use the current Gizlet profile’s bindings from **Settings → Controllers**. Reopen the game after editing them. Standalone launches use the default controls below.
+
+| Default keys | Button | |
 | --- | --- | --- |
 | Arrows or WASD | D-pad | Walk, choose |
 | Space, Enter or K | A | Take a plate, confirm |
@@ -65,7 +67,8 @@ The stats panel (Y) shows the frame rate with a frame-time graph, CPU load of th
 | --- | --- |
 | `GIZLET_SAVE_DIR` | Where progress is saved; `./save` by default |
 | `GIZLET_LANG=en` | Start in English (Simplified Chinese otherwise; Select switches and remembers) |
-| `GIZLET_SWAP_AB=1` | Swap A and B |
+| `GIZLET_INPUT_CONFIG` | The current desktop profile’s keyboard and controller bindings and stick dead zones |
+| `GIZLET_SWAP_AB=1` | Swap A and B when using the default layout |
 | `OVEREATEN_WINDOW=640x480` | Window size |
 | `OVEREATEN_UNLOCK=1` | Every room and hero open |
 | `OVEREATEN_STATS=1` | Start with the stats panel shown (Y toggles it) |
