@@ -73,13 +73,20 @@ impl Table {
                     disc(&mut self.pixels, belt.point(step as f32).0, 6, 0x815946);
                 }
             }
+            for obstacle in &meal.layout.obstacles {
+                if let level::Shape::Circle { x, y, r: radius } = obstacle.shape {
+                    disc(&mut self.pixels, V2::new(x, y), (radius / 5.).ceil() as i32, 0x658953);
+                }
+            }
             for plate in meal.plates.iter().filter(|plate| meal.visible(plate)) {
                 disc(&mut self.pixels, meal.plate_pos(plate), 3, rules::DISHES[plate.dish].hue.plate());
             }
             disc(&mut self.pixels, meal.player.pos, 5, 0x57d4bb);
-            let width = (meal.fullness.clamp(0., 100.) * 3.) as usize;
+            let width = (meal.fullness.clamp(0., 150.) * 2.) as usize;
             for row in self.pixels.chunks_exact_mut(WIDTH).skip(224).take(4) {
-                row[10..10 + width].fill(color(0xf1c959));
+                row[10..310].fill(color(0x434644));
+                row[10..10 + width].fill(color(if meal.danger.is_some() { 0xe0524a } else { 0xf1c959 }));
+                row[10 + (rules::RULES.red_line * 2.) as usize] = color(0xffdad4);
             }
         } else {
             disc(&mut self.pixels, V2::new(800., 600.), 30, 0xd59667);
