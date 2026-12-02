@@ -34,6 +34,12 @@ Without them the build fails on the font and the game cannot load its models.
 
 ## Play on a Mac
 
+### Hosted input pilot
+
+Run `rustup target add wasm32-unknown-unknown` and `./scripts/dev.sh test-hosted` with Node installed to build and exercise `dist/hosted/overeaten.wasm`. Open that file with the Gizlet hosted game pilot. It plays the first sushi room with the original meal and movement rules and a small top-down renderer. Press logical A to enter or take a plate, move with the D-pad or left stick, and press B to return to the title plate. Start settles the bill when the goal is complete. The pilot has no progress saves. The guest has zero imports and receives only logical Gizlet controls and frame time.
+
+### Native game
+
 Requirements: [rustup](https://rustup.rs), CMake (raylib-sys builds raylib for the desktop) and Git LFS.
 
 ```sh

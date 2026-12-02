@@ -15,5 +15,10 @@ case "$command" in
   installer|test-installer) exec "${PYTHON:-python3}" scripts/installer.py "$command" "$@" ;;
   web) exec bash scripts/web.sh ;;
   test-web) exec node web/playtest.mjs "$@" ;;
+  test-hosted)
+    mkdir -p dist/hosted
+    rustc --edition=2021 --crate-type=cdylib --target wasm32-unknown-unknown -C opt-level=2 \
+      -C panic=abort -C link-arg=--strip-all hosted/guest.rs -o dist/hosted/overeaten.wasm
+    exec node hosted/test.mjs dist/hosted/overeaten.wasm ;;
   *) echo "Unknown command: $command" >&2; exit 2 ;;
 esac
