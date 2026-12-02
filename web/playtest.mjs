@@ -35,6 +35,30 @@ try {
   };
   await screen("Title");
   await context.locator("canvas").click();
+  await press("m");
+  const savedLanguage = () => page.evaluate(() => localStorage.getItem("io.gizlet.overeaten.progress.v1")?.match(/^lang (\w+)/m)?.[1]);
+  const firstLanguage = await savedLanguage();
+  if (!firstLanguage) throw Error("Language change was not saved");
+  await page.reload();
+  await screen("Title");
+  await context.locator("canvas").click();
+  await press("m");
+  if (await savedLanguage() === firstLanguage) throw Error("Language was not restored after reload");
+  const toggle = page.locator("#key-labels");
+  await toggle.click();
+  await page.locator('[data-button="a"] kbd').waitFor({ state: "visible" });
+  if (await page.locator("[data-button] kbd:visible").count() !== 12) throw Error("Missing button labels");
+  await toggle.press("Enter");
+  await page.locator('[data-button="a"] kbd').waitFor({ state: "hidden" });
+  await screen("Title");
+  for (const [width, height] of [[780, 530], [390, 720], [640, 600]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector("canvas");
+      const rect = canvas.getBoundingClientRect();
+      return canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio);
+    }, null, { timeout: 15_000 });
+  }
   const confirm = page.getByRole("button", { name: "A", exact: true });
   await confirm.click({ delay: 350 });
   await screen("Heroes");

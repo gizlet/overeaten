@@ -14,7 +14,7 @@ Version 0.2 opens **Carousel Sushi · 转转寿司** with eight rooms, each with
 
 ## Getting the code
 
-Open the cartridge in the Store and choose **Play online** for the handheld player. Use its buttons or the keyboard mappings below the screen. [Play Overeaten](https://gizlet.github.io/overeaten/) · [Desktop downloads](https://github.com/gizlet/overeaten/releases/latest) · [Gizlet Store](https://gizlet.io/github.com/gizlet/overeaten)
+Open the cartridge in the Store and choose **Play online** for the handheld player. Choose **Key labels** to see the keyboard mapping on each control. [Play Overeaten](https://gizlet.github.io/overeaten/) · [Desktop downloads](https://github.com/gizlet/overeaten/releases/latest) · [Gizlet Store](https://gizlet.io/github.com/gizlet/overeaten)
 
 The universal Mac disk image contains an app for Apple Silicon and Intel. Drag it to Applications. On Windows x64, run the installer and open Overeaten from the Start menu. The sample CI builds an ad-hoc-signed Mac app and an unsigned Windows installer. macOS Gatekeeper and Windows SmartScreen can flag these downloads. The Mac packager accepts `MAC_SIGN_IDENTITY` and `MAC_NOTARY_PROFILE` for a notarized release.
 

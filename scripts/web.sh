@@ -8,6 +8,7 @@ export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
 export EMCC_CFLAGS="-sUSE_GLFW=3"
 mkdir -p dist/web
 cargo rustc --release --locked --target "$target" --bin overeaten -- \
+  -C link-arg=--js-library -C "link-arg=$PWD/web/saves.js" \
   -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
   -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
   -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \

@@ -49,6 +49,12 @@ use std::ffi::CString;
 /// Without a window system: raylib's DRM platform on the whole panel.
 const KMS: bool = cfg!(feature = "gizlet-os");
 
+#[cfg(target_os = "emscripten")]
+fn browser_framebuffer() -> (i32, i32) {
+    unsafe extern "C" { fn ove_screen_pixels(axis: i32) -> i32; }
+    unsafe { (ove_screen_pixels(0), ove_screen_pixels(1)) }
+}
+
 fn env_size(name: &str) -> Option<(i32, i32)> {
     let v = std::env::var(name).ok()?;
     let (w, h) = v.split_once('x')?;
@@ -87,7 +93,7 @@ fn main() {
     let skin_bench = std::env::var("OVEREATEN_BENCH").is_ok_and(|value| value == "skin");
     let asked = env_size("OVEREATEN_WINDOW");
     let mut flags = F::FLAG_VSYNC_HINT as u32;
-    if !KMS {
+    if !KMS && !cfg!(target_os = "emscripten") {
         flags |= F::FLAG_MSAA_4X_HINT as u32 | F::FLAG_WINDOW_RESIZABLE as u32 | F::FLAG_WINDOW_HIGHDPI as u32;
     }
     if capture.is_some() || skin_bench {
@@ -98,7 +104,10 @@ fn main() {
         ffi::SetConfigFlags(flags);
         // Open small, then grow to fit the screen: macOS refuses a window
         // taller than its screen.
+        #[cfg(not(target_os = "emscripten"))]
         let (w, h) = if KMS { (0, 0) } else { asked.unwrap_or((640, 480)) };
+        #[cfg(target_os = "emscripten")]
+        let (w, h) = browser_framebuffer();
         ffi::InitWindow(w, h, c"Overeaten · 自助大胃王".as_ptr());
         if !ffi::IsWindowReady() || ffi::rlGetShaderIdDefault() == 0 {
             eprintln!("overeaten: the display could not be opened");
@@ -121,7 +130,7 @@ fn main() {
         prof::set_batch(batch);
         ffi::SetExitKey(0);
         ffi::SetTargetFPS(60);
-        if !KMS {
+        if !KMS && !cfg!(target_os = "emscripten") {
             ffi::SetWindowMinSize(320, 240);
         }
     }
@@ -179,8 +188,18 @@ fn main() {
 
     let start = unsafe { ffi::GetTime() };
     #[cfg(target_os = "emscripten")]
+    let mut framebuffer = unsafe { (ffi::GetScreenWidth(), ffi::GetScreenHeight()) };
+    #[cfg(target_os = "emscripten")]
     let mut reported_screen = None;
     while !unsafe { ffi::WindowShouldClose() } {
+        #[cfg(target_os = "emscripten")]
+        {
+            let next = browser_framebuffer();
+            if next != framebuffer {
+                unsafe { ffi::SetWindowSize(next.0, next.1) };
+                framebuffer = next;
+            }
+        }
         prof::start_frame();
         let dt = if capture.is_some() { 1.0 / 60.0 } else { unsafe { ffi::GetFrameTime() }.min(0.1) };
         let now = unsafe { ffi::GetTime() } - start;
