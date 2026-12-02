@@ -16,6 +16,8 @@ Version 0.2 opens **Carousel Sushi · 转转寿司** with eight rooms, each with
 
 Open the cartridge in the Store and choose **Play online** for the handheld player. Choose **Key labels** to see the keyboard mapping on each control. [Play Overeaten](https://gizlet.github.io/overeaten/) · [Desktop downloads](https://github.com/gizlet/overeaten/releases/latest) · [Gizlet Store](https://gizlet.io/github.com/gizlet/overeaten)
 
+In the browser, move with the arrow keys. Use `1`–`4` for A, B, X and Y, `5` for Select, `6` for Start, and `[` and `]` for L and R. Enter also presses A, and Esc presses B.
+
 The universal Mac disk image contains an app for Apple Silicon and Intel. Drag it to Applications. On Windows x64, run the installer and open Overeaten from the Start menu. The sample CI builds an ad-hoc-signed Mac app and an unsigned Windows installer. macOS Gatekeeper and Windows SmartScreen can flag these downloads. The Mac packager accepts `MAC_SIGN_IDENTITY` and `MAC_NOTARY_PROFILE` for a notarized release.
 
 The cross-platform sample follows [gizlet-dev's distribution guide](https://github.com/gizlet/skill/blob/main/skills/gizlet-dev/references/distribution.md). For the browser build, activate Emscripten 7.0.1, install the Rust `wasm32-unknown-emscripten` target and run `./scripts/dev.sh web`. Serve `dist/web` over HTTP. Run `npm ci --prefix web`, `web/node_modules/.bin/playwright install chromium` and `./scripts/dev.sh test-web` for the browser playtest.
