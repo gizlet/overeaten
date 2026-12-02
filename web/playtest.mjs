@@ -19,7 +19,7 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ hasTouch: true });
   if (!process.argv[2]) await page.addInitScript(() => { globalThis.oveReplay = true; });
   page.on("pageerror", error => console.error(error.message));
   page.on("console", message => { if (["error", "warning"].includes(message.type())) console.error(message.text()); });
@@ -67,6 +67,12 @@ try {
         && canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio);
     }, null, { timeout: 15_000 });
   }
+  await page.setViewportSize({ width: 390, height: 720 });
+  const smallA = await page.locator('[data-button="a"]').boundingBox();
+  await page.touchscreen.tap(smallA.x + smallA.width / 2, smallA.y - 3);
+  await screen("Heroes");
+  await page.getByRole("button", { name: "B", exact: true }).click({ delay: 350 });
+  await screen("Title");
   await page.setViewportSize({ width: 640, height: 360 });
   const confirm = page.getByRole("button", { name: "A", exact: true });
   await confirm.click({ delay: 350 });
