@@ -10,12 +10,22 @@ use raylib_sys::{self as ffi, Camera2D, Color, Font, GlyphInfo, Image, Rectangle
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 pub const W: f32 = 640.0;
 pub const H: f32 = 480.0;
 
 /// Noto Sans SC Bold, subset to GB2312 and Latin (SIL Open Font License).
 static FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Bold-subset.otf");
+
+fn font_data() -> &'static [u8] {
+    static SHARED: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        let directory = PathBuf::from(std::env::var_os("GIZLET_FONT_DIR")?);
+        std::fs::read(directory.join("GizletSans-Bold.ttf")).ok()
+    }).as_deref().unwrap_or(FONT)
+}
 
 pub const fn rgb(hex: u32) -> Color {
     Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
@@ -276,10 +286,11 @@ impl Atlas {
             return;
         }
         let mut found = 0;
+        let font = font_data();
         unsafe {
             let glyphs = ffi::LoadFontData(
-                FONT.as_ptr(),
-                FONT.len() as i32,
+                font.as_ptr(),
+                font.len() as i32,
                 self.px,
                 new.as_ptr(),
                 new.len() as i32,
