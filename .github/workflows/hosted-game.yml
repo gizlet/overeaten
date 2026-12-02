@@ -1,6 +1,6 @@
 name: Hosted game sample
 on:
-  pull_request:
+  push:
     paths:
       - hosted/**
       - src/**
