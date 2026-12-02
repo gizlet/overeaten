@@ -19,7 +19,7 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ hasTouch: true });
   if (!process.argv[2]) await page.addInitScript(() => { globalThis.oveReplay = true; });
   page.on("pageerror", error => console.error(error.message));
   page.on("console", message => { if (["error", "warning"].includes(message.type())) console.error(message.text()); });
@@ -54,14 +54,26 @@ try {
   await toggle.press("Enter");
   await page.locator('[data-button="a"] kbd').waitFor({ state: "hidden" });
   await screen("Title");
-  for (const [width, height] of [[780, 530], [390, 720], [640, 600]]) {
+  for (const [width, height] of [[1024, 576], [1200, 450], [390, 720], [1200, 675]]) {
     await page.setViewportSize({ width, height });
     await page.waitForFunction(() => {
       const canvas = document.querySelector("canvas");
       const rect = canvas.getBoundingClientRect();
-      return canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio);
+      const machine = document.querySelector(".handheld").getBoundingClientRect();
+      const scale = Math.min(innerWidth / 1024, innerHeight / 576);
+      return Math.abs(machine.width - 1024 * scale) < 1 && Math.abs(machine.height - 576 * scale) < 1
+        && Math.abs(machine.left - (innerWidth - machine.width) / 2) < 1 && Math.abs(machine.top - (innerHeight - machine.height) / 2) < 1
+        && Math.abs(rect.width / rect.height - 16 / 9) < 0.002
+        && canvas.width === Math.round(rect.width * devicePixelRatio) && canvas.height === Math.round(rect.height * devicePixelRatio);
     }, null, { timeout: 15_000 });
   }
+  await page.setViewportSize({ width: 390, height: 720 });
+  const smallA = await page.locator('[data-button="a"]').boundingBox();
+  await page.touchscreen.tap(smallA.x + smallA.width / 2, smallA.y - 3);
+  await screen("Heroes");
+  await page.getByRole("button", { name: "B", exact: true }).click({ delay: 350 });
+  await screen("Title");
+  await page.setViewportSize({ width: 640, height: 360 });
   const confirm = page.getByRole("button", { name: "A", exact: true });
   await confirm.click({ delay: 350 });
   await screen("Heroes");

@@ -27,15 +27,24 @@ function publishViewport() {
   window.gizletViewport = viewport;
   window.dispatchEvent(new CustomEvent("gizlet:resize", { detail: viewport }));
 }
+function fitConsole() {
+  const body = document.body;
+  const style = getComputedStyle(body);
+  const width = body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const height = body.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const scale = Math.min(width / shell.offsetWidth, height / shell.offsetHeight);
+  shell.style.setProperty("--console-scale", String(scale));
+  publishViewport();
+}
 function watchScale() {
   matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
     publishViewport();
     watchScale();
   }, { once: true });
 }
-new ResizeObserver(publishViewport).observe(screen);
-window.addEventListener("resize", publishViewport);
-publishViewport();
+new ResizeObserver(fitConsole).observe(document.body);
+window.addEventListener("resize", fitConsole);
+fitConsole();
 watchScale();
 const bindings = {
   up: ["ArrowUp", "ArrowUp", 38], down: ["ArrowDown", "ArrowDown", 40],
@@ -106,14 +115,31 @@ for (const type of ["keydown", "keyup"]) {
     else release(event.code);
   }, true);
 }
+function pressPointer(event, action, button) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  screen.focus({ preventScroll: true });
+  button.setPointerCapture(event.pointerId);
+  press(event.pointerId, action);
+}
+document.addEventListener("pointerdown", event => {
+  if (event.pointerType !== "touch" || event.target.closest?.("button,canvas")) return;
+  let nearest;
+  let bestDistance = Infinity;
+  for (const [action, button] of buttons) {
+    const rect = button.getBoundingClientRect();
+    const dx = event.clientX - (rect.left + rect.width / 2);
+    const dy = event.clientY - (rect.top + rect.height / 2);
+    const distance = dx * dx + dy * dy;
+    if (Math.abs(dx) <= Math.max(22, rect.width / 2) && Math.abs(dy) <= Math.max(22, rect.height / 2) && distance < bestDistance) {
+      nearest = [action, button];
+      bestDistance = distance;
+    }
+  }
+  if (nearest) pressPointer(event, ...nearest);
+}, { passive: false });
 for (const [action, button] of buttons) {
-  button.addEventListener("pointerdown", event => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    screen.focus({ preventScroll: true });
-    button.setPointerCapture(event.pointerId);
-    press(event.pointerId, action);
-  });
+  button.addEventListener("pointerdown", event => pressPointer(event, action, button));
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     button.addEventListener(type, event => release(event.pointerId));
   }
