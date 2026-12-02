@@ -44,12 +44,13 @@ impl Table {
     fn frame(&mut self, buttons: i32, left_x: f32, left_y: f32, dt: f32) -> *const u32 {
         let pressed = buttons & !self.previous;
         self.previous = buttons;
-        if pressed & BACK != 0 {
+        let finished = self.meal.as_ref().is_some_and(|meal| meal.outcome.is_some());
+        if pressed & BACK != 0 || (finished && pressed & CONFIRM != 0) {
             self.meal = None;
         } else if let Some(meal) = &mut self.meal {
             let held = |bit: u32| ((buttons as u32 >> bit) & 1) as f32;
             let mut direction = V2::new(left_x, left_y);
-            if direction == V2::default() {
+            if direction.len() < 0.15 {
                 direction = V2::new(held(3) - held(2), held(1) - held(0)).norm();
             }
             meal.update(dt, Controls { mx: direction.x, my: direction.y, eat: pressed & CONFIRM != 0 });
@@ -61,6 +62,12 @@ impl Table {
         }
         self.pixels.fill(color(0x142127));
         if let Some(meal) = &self.meal {
+            if let Some(outcome) = meal.outcome {
+                let mark = if outcome.won() { 0x57d4bb } else { 0xca5b50 };
+                disc(&mut self.pixels, V2::new(800., 600.), 35, 0xeee2cf);
+                disc(&mut self.pixels, V2::new(800., 600.), 26, mark);
+                return self.pixels.as_ptr();
+            }
             for belt in &meal.layout.belts {
                 for step in (0..belt.perimeter() as usize).step_by(8) {
                     disc(&mut self.pixels, belt.point(step as f32).0, 6, 0x815946);
