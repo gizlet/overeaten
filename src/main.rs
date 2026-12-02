@@ -60,6 +60,23 @@ fn env_num<T: std::str::FromStr>(name: &str) -> Option<T> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--check-install") {
+        let root = assets::root().join("assets");
+        let bytes = std::fs::read(root.join("models/props.mesh")).expect("installed model pack");
+        let models = mesh::Pack::parse(&bytes).expect("model geometry");
+        for texture in models.textures {
+            assert!(root.join("textures").join(texture).is_file());
+        }
+        let mut round = game::Round::new(0, 0, 977);
+        for _ in 0..6000 {
+            let input = round.autopilot();
+            round.update(1.0 / 30.0, input);
+            if round.outcome.is_some() { break; }
+        }
+        assert!(round.outcome.is_some_and(|outcome| outcome.won()));
+        println!("Installed game completed Carousel Sushi with {} points.", round.score());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--version") {
         let version = option_env!("GIZLET_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
         println!("overeaten {version}");
@@ -87,7 +104,7 @@ fn main() {
             eprintln!("overeaten: the display could not be opened");
             std::process::exit(1);
         }
-        if !KMS && asked.is_none() && capture.is_none() {
+        if !KMS && !cfg!(target_os = "emscripten") && asked.is_none() && capture.is_none() {
             let m = ffi::GetCurrentMonitor();
             let (mw, mh) = (ffi::GetMonitorWidth(m), ffi::GetMonitorHeight(m));
             let k = ((mw as f32 * 0.85) / 640.0).min((mh as f32 * 0.82) / 480.0).max(1.0);
@@ -139,6 +156,14 @@ fn main() {
         return;
     }
     app.autopilot = std::env::var("OVEREATEN_AUTOPILOT").is_ok_and(|v| v == "1");
+    #[cfg(target_os = "emscripten")]
+    let replay = {
+        unsafe extern "C" { fn emscripten_run_script_int(script: *const std::ffi::c_char) -> i32; }
+        unsafe { emscripten_run_script_int(c"globalThis.oveReplay === true ? 1 : 0".as_ptr()) == 1 }
+    };
+    #[cfg(not(target_os = "emscripten"))]
+    let replay = false;
+    app.autopilot |= replay;
     let mut frames_left = capture.as_ref().map(|_| setup_capture(&mut app, &controls));
     // Straight into a room, for measuring on the device.
     if let (None, Some(l)) = (&capture, env_num::<usize>("OVEREATEN_PLAY")) {
@@ -153,6 +178,8 @@ fn main() {
     prof::enable_from_env();
 
     let start = unsafe { ffi::GetTime() };
+    #[cfg(target_os = "emscripten")]
+    let mut reported_screen = None;
     while !unsafe { ffi::WindowShouldClose() } {
         prof::start_frame();
         let dt = if capture.is_some() { 1.0 / 60.0 } else { unsafe { ffi::GetFrameTime() }.min(0.1) };
@@ -162,14 +189,28 @@ fn main() {
         }
         controls.poll(dt, now);
         // Leave the meal waiting while the window is in the background.
-        let focused = KMS || capture.is_some() || unsafe { ffi::IsWindowFocused() };
+        let focused = KMS || replay || capture.is_some() || unsafe { ffi::IsWindowFocused() };
         if !focused && app.screen == Screen::Dining && app.paused.is_none() {
             app.paused = Some(0);
         }
         if capture.is_none() || frames_left.is_some_and(|n| n > 1) {
-            app.update(dt, &controls);
+            if replay && app.screen == Screen::Dining && app.paused.is_none() {
+                for _ in 0..12 {
+                    app.update(1.0 / 30.0, &controls);
+                    if app.screen != Screen::Dining || app.paused.is_some() { break; }
+                }
+            } else {
+                app.update(dt, &controls);
+            }
         }
         app.prepare();
+        #[cfg(target_os = "emscripten")]
+        if reported_screen != Some(app.screen) {
+            unsafe extern "C" { fn emscripten_run_script(script: *const std::ffi::c_char); }
+            let script = CString::new(format!("globalThis.oveScreen('{:?}')", app.screen)).unwrap();
+            unsafe { emscripten_run_script(script.as_ptr()) };
+            reported_screen = Some(app.screen);
+        }
         prof::mark("update");
         let view = gfx::begin_frame();
         let shake = app.fx_offset();

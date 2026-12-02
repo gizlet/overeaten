@@ -93,6 +93,7 @@ pub fn root() -> PathBuf {
         if let Some(bin) = exe.parent() {
             tries.push(bin.to_path_buf());
             if let Some(up) = bin.parent() {
+                tries.push(up.join("Resources"));
                 tries.push(up.to_path_buf());
             }
         }

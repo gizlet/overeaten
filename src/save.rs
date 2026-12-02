@@ -46,7 +46,13 @@ fn unlock_all() -> bool {
 
 impl Save {
     pub fn load() -> Save {
-        let dir = std::env::var_os("GIZLET_SAVE_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("save"));
+        let dir = std::env::var_os("GIZLET_SAVE_DIR").map(PathBuf::from).or_else(|| {
+            if cfg!(target_os = "macos") {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support/io.gizlet.overeaten"))
+            } else if cfg!(windows) {
+                std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("Overeaten/saves"))
+            } else { None }
+        }).unwrap_or_else(|| PathBuf::from("save"));
         let mut s = Save { dir, ..Save::default() };
         if let Ok(text) = std::fs::read_to_string(s.dir.join(FILE)) {
             s.parse(&text);

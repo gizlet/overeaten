@@ -1,0 +1,60 @@
+name: Play the published desktop release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26, platform: macos, pattern: '*.dmg' }
+          - { os: windows-2025, platform: windows, pattern: '*.exe' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - if: runner.os == 'macOS'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: gizlet/macos
+          ref: dcd72638f3d9d116ef03da68e99ee880931ab202
+          path: macos-launcher
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: gizlet/windows
+          ref: 49720de547c5d563987642712f450695e4b236a6
+          path: windows-launcher
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: windows-launcher/global.json
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/ci-graphics.ps1
+          Add-Content $env:GITHUB_ENV "PYTHON=python"
+      - name: Install from GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_PATTERN: ${{ matrix.pattern }}
+          OVEREATEN_HEADLESS_CHECK: ${{ runner.os == 'macOS' && '1' || '0' }}
+        run: |
+          tag=$("${PYTHON:-python3}" -c 'import tomllib; print("v"+tomllib.load(open("gizlet.toml","rb"))["version"])')
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          gh release download "$tag" --pattern "$ASSET_PATTERN" --dir dist
+          ./scripts/dev.sh test-installer "${{ matrix.platform }}"
+      - if: runner.os == 'macOS'
+        run: swift run --package-path tests/mac-store StorePlaytest "$RELEASE_TAG"
+        env:
+          OVEREATEN_HEADLESS_CHECK: '1'
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: dotnet run --project tests/windows-store --configuration Release -- $env:RELEASE_TAG

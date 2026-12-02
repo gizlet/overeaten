@@ -4,3 +4,7 @@
 /shots
 .DS_Store
 /build
+/web/node_modules
+/tests/mac-store/.build
+/tests/windows-store/bin
+/tests/windows-store/obj

@@ -12,7 +12,7 @@ use raylib_sys::{self as ffi, Color, Material, Mesh, Shader, Texture2D};
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 
-const GLES: bool = cfg!(feature = "gizlet-os");
+const GLES: bool = cfg!(any(feature = "gizlet-os", target_os = "emscripten"));
 pub const LIGHTS: usize = 6;
 
 fn source(vertex: bool, body: &str) -> CString {

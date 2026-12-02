@@ -75,7 +75,7 @@ jobs:
             unshare --user --mount --map-root-user true
           fi
           rustup target add aarch64-unknown-linux-gnu
-      - run: cargo test --locked
+      - run: ./scripts/dev.sh test
       - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab
         with:
           bazelisk-cache: true
@@ -89,7 +89,64 @@ jobs:
         working-directory: gizlet-os
         run: bazel build --config=r36s //runtime:raylib
       - name: Build and package
-        run: GIZLET_RAYLIB_LIB="$PWD/gizlet-os/bazel-bin/runtime" ./scripts/package.sh
+        run: GIZLET_RAYLIB_LIB="$PWD/gizlet-os/bazel-bin/runtime" ./scripts/dev.sh package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages-handheld
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  desktop:
+    needs: start
+    if: >-
+      !cancelled() && (needs.start.outputs.run == 'true' ||
+      (needs.start.result == 'skipped' && github.event_name != 'issue_comment'))
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, platform: windows, targets: x86_64-pc-windows-msvc }
+          - { os: macos-26, platform: macos, targets: 'aarch64-apple-darwin x86_64-apple-darwin' }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.start.outputs.head_sha || github.sha }}
+          lfs: true
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_ENV "LIBCLANG_PATH=C:\Program Files\LLVM\bin"
+          Add-Content $env:GITHUB_ENV "PYTHON=python"
+      - run: rustup target add ${{ matrix.targets }}
+      - run: ./scripts/dev.sh test
+      - run: ./scripts/dev.sh package ${{ matrix.targets }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages-${{ matrix.platform }}
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  packages:
+    needs: [package, desktop]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.desktop.result == 'success' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: gizlet-packages-*
+          merge-multiple: true
+          path: dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gizlet-packages
@@ -97,20 +154,32 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  downloads:
+    needs: [start, packages]
+    if: ${{ !cancelled() && needs.packages.result == 'success' }}
+    uses: ./.github/workflows/desktop-downloads.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.start.outputs.head_sha || github.sha }}
+
   release:
-    needs: package
+    needs: downloads
     if: >-
-      !cancelled() && needs.package.result == 'success' && (
+      !cancelled() && needs.downloads.result == 'success' && (
         (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag'))
         || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.pull_request_number == ''))
     permissions:
       contents: write
       id-token: write
     uses: gizlet/.github/.github/workflows/store-release.yml@latest
+    with:
+      artifact-name: gizlet-distribution
+      desktop-installers: true
 
   finish:
     if: always() && needs.start.outputs.run == 'true'
-    needs: [start, package]
+    needs: [start, downloads]
     permissions:
       checks: write
       contents: read
@@ -119,4 +188,4 @@ jobs:
     with:
       check_run_id: ${{ needs.start.outputs.check_run_id }}
       comment_id: ${{ needs.start.outputs.comment_id }}
-      result: ${{ needs.package.result }}
+      result: ${{ needs.downloads.result }}
