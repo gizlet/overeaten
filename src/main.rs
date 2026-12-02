@@ -13,7 +13,7 @@
 //! - `OVEREATEN_THREADS=N`: worker threads for skinning (3, or 1 for serial).
 //! - `OVEREATEN_BENCH=skin`: compare serial and parallel skinning, then exit.
 //! - `OVEREATEN_CAPTURE=FILE.png` with `OVEREATEN_SCENE` (`title`, `heroes`,
-//!   `levels`, `dining`, `danger`, `result`, `album`, `card`, `icon`),
+//!   `levels`, `dining`, `danger`, `pause`, `result`, `album`, `card`, `icon`),
 //!   `OVEREATEN_LEVEL` (1–8), `OVEREATEN_HERO` (1–6) and `OVEREATEN_AT`
 //!   (seconds into the meal): render one frame to a PNG and exit.
 
@@ -278,6 +278,7 @@ fn main() {
     }
     drop(app);
     screens::unload_view_target();
+    gfx::unload();
     unsafe { ffi::CloseWindow() };
 }
 

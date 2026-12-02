@@ -21,3 +21,8 @@ cp "$(dirname "$(find "target/$target/release" -name '*.data' -print -quit)")/"*
 cp web/index.html web/player.js web/handheld.js web/handheld.css dist/web/
 mkdir -p dist/web/licenses
 cp LICENSE assets/fonts/noto_ofl.txt assets/licenses/* dist/web/licenses/
+rayui=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c \
+  'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rayui"))')
+rayui=$(dirname "$rayui")
+cp "$rayui/LICENSE" dist/web/licenses/rayui-MIT.txt
+cp "$rayui"/fonts/{Inter-OFL.txt,SpaceGrotesk-OFL.txt,DroidSansFallback-LICENSE.txt} dist/web/licenses/

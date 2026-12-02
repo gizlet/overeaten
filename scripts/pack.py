@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tomllib
 import zipfile
@@ -18,6 +19,13 @@ for key in ("id", "name", "names", "version", "description", "descriptions", "ru
 for key in ("target", "tier", "entry"):
     manifest[key] = package[key]
 manifest["icon"] = "icon.png"
+metadata = json.loads(subprocess.check_output([
+    "cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target,
+]))
+rayui = next(Path(pkg["manifest_path"]).parent for pkg in metadata["packages"] if pkg["name"] == "rayui")
+shutil.copyfile(rayui / "LICENSE", app / "licenses/rayui-MIT.txt")
+for notice in ("Inter-OFL.txt", "SpaceGrotesk-OFL.txt", "DroidSansFallback-LICENSE.txt"):
+    shutil.copyfile(rayui / "fonts" / notice, app / "licenses" / notice)
 shutil.copyfile(spec["icon"], app / manifest["icon"])
 (app / "manifest.json").write_text(
     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"

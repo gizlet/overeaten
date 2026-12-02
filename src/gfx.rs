@@ -5,8 +5,15 @@
 //! letterboxes the canvas, so the R36S's panel draws it 1:1 and a desktop
 //! window draws it larger and still sharp. Text atlases are rasterized at the
 //! window's pixel size for each text size, so letters stay crisp too.
+//!
+//! Interface text can also be measured and drawn by rayui's painter on the
+//! same canvas: one of its units is a canvas pixel, and its text is
+//! rasterized at the window's pixels per canvas pixel.
 
 use raylib_sys::{self as ffi, Camera2D, Color, Font, GlyphInfo, Image, Rectangle, Texture2D, Vector2};
+use rayui::paint::Painter;
+use rayui::platform::fonts::{Fonts as SharedFonts, Weight};
+use rayui::theme::Theme;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -70,6 +77,7 @@ pub struct View {
 thread_local! {
     static FONTS: RefCell<Fonts> = RefCell::new(Fonts::default());
     static EDGES: std::cell::Cell<(f32, f32, f32, f32)> = const { std::cell::Cell::new((0.0, 0.0, W, H)) };
+    static PAINTER: RefCell<Option<Painter>> = const { RefCell::new(None) };
 }
 
 /// The window's edges in canvas pixels this frame, as (left, top, right,
@@ -97,7 +105,43 @@ pub fn begin_frame() -> View {
     let view = View { zoom, ox: ((sw - W * zoom) / 2.0).floor(), oy: ((sh - H * zoom) / 2.0).floor(), px: zoom * dpi };
     EDGES.with(|e| e.set((-view.ox / zoom, -view.oy / zoom, (sw - view.ox) / zoom, (sh - view.oy) / zoom)));
     FONTS.with(|f| f.borrow_mut().frame(view.px));
+    PAINTER.with(|p| frame_painter(&mut p.borrow_mut(), view.px));
     view
+}
+
+/// rayui's painter on the canvas: a unit is a canvas pixel, and text is
+/// rasterized at `px` window pixels per canvas pixel.
+fn painter(fonts: SharedFonts, px: f32) -> Painter {
+    let mut painter = Painter::new(fonts, Theme::default());
+    painter.scale = 1.0;
+    painter.dpi = px;
+    painter
+}
+
+/// Readies rayui's painter for a frame. A new resolution keeps the fonts but
+/// drops their atlases and starts a fresh painter, so no width measured at
+/// the old one is reused.
+fn frame_painter(slot: &mut Option<Painter>, px: f32) {
+    let next = match slot.take() {
+        Some(same) if (same.dpi - px).abs() <= 1e-3 => same,
+        Some(old) => {
+            let mut fonts = old.fonts;
+            fonts.clear();
+            painter(fonts, px)
+        }
+        None => painter(SharedFonts::new([]), px),
+    };
+    slot.insert(next).begin_frame();
+}
+
+fn with_painter<R>(f: impl FnOnce(&mut Painter) -> R) -> R {
+    let px = FONTS.with(|fonts| fonts.borrow().px).max(1.0);
+    PAINTER.with(|p| f(p.borrow_mut().get_or_insert_with(|| painter(SharedFonts::new([]), px))))
+}
+
+/// Releases rayui's font atlases; call before the window closes.
+pub fn unload() {
+    PAINTER.with(|p| p.borrow_mut().take());
 }
 
 pub fn camera(view: View, shake: (f32, f32)) -> Camera2D {
@@ -498,4 +542,53 @@ pub fn text_wrapped(s: &str, x: f32, y: f32, w: f32, size: f32, line_h: f32, col
         text(l, ax, y + i as f32 * line_h, size, color, align);
     }
     lines.len() as f32 * line_h
+}
+
+// ---- Interface text through rayui ---------------------------------------
+
+/// Whether rayui draws interface text: it has the Runtime's Gizlet Sans
+/// pair, which it reads from `GIZLET_FONT_DIR`. Without the pair rayui
+/// would use its own bundled faces, so the game's atlas and its Noto Sans
+/// SC Bold draw the text instead, as everywhere else in the game.
+fn rayui_text() -> bool {
+    static PAIR: OnceLock<bool> = OnceLock::new();
+    *PAIR.get_or_init(|| {
+        let Some(directory) = std::env::var_os("GIZLET_FONT_DIR").filter(|d| !d.is_empty()) else { return false };
+        let directory = PathBuf::from(directory);
+        !cfg!(target_os = "emscripten")
+            && ["GizletSans-Regular.ttf", "GizletSans-Bold.ttf"].iter().all(|f| directory.join(f).is_file())
+    })
+}
+
+/// Records the characters of `texts` before any is drawn, so rayui's
+/// atlases hold them from the first frame that shows them.
+pub fn ui_glyphs<'a>(texts: impl IntoIterator<Item = &'a str>) {
+    if rayui_text() {
+        with_painter(|p| {
+            for t in texts {
+                p.fonts.ensure(t);
+            }
+        });
+    }
+}
+
+/// [`text`] for interface text: draws `s` in bold with its top at `y`. Returns its width.
+pub fn ui_text(s: &str, x: f32, y: f32, size: f32, color: Color, align: Align) -> f32 {
+    if !rayui_text() {
+        return text(s, x, y, size, color, align);
+    }
+    with_painter(|p| {
+        let w = p.measure(s, size, Weight::Bold);
+        let x = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        p.text(s, x, y, size, Weight::Bold, color)
+    })
+}
+
+/// [`rrect`] drawn by rayui.
+pub fn ui_rrect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+    with_painter(|p| p.rect(x, y, w, h, r, c));
 }
