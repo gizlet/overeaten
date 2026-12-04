@@ -135,9 +135,40 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  web:
+    name: Test and package (web)
+    needs: start
+    if: >-
+      !cancelled() && (needs.start.outputs.run == 'true' ||
+      (needs.start.result == 'skipped' && github.event_name != 'issue_comment'))
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.start.outputs.head_sha || github.sha }}
+          lfs: true
+          persist-credentials: false
+      - uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021
+        with:
+          version: 7.0.1
+      - run: rustup target add wasm32-unknown-emscripten
+      - run: npm ci --prefix web && web/node_modules/.bin/playwright install --with-deps chromium
+      # The web package: the page the gizlet.io player runs. It builds dist/web, which the playtests
+      # drive on its own and inside a sandboxed frame, as the player shows it.
+      - run: ./scripts/dev.sh package wasm32-unknown-emscripten
+      - run: ./scripts/dev.sh test-web
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages-web
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
   packages:
-    needs: [package, desktop]
-    if: ${{ !cancelled() && needs.package.result == 'success' && needs.desktop.result == 'success' }}
+    needs: [package, desktop, web]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.desktop.result == 'success' && needs.web.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04

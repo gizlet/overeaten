@@ -19,7 +19,10 @@ jobs:
           version: 7.0.1
       - run: rustup target add wasm32-unknown-emscripten
       - run: npm ci --prefix web && web/node_modules/.bin/playwright install --with-deps chromium
+      # GitHub Pages has no /sdk/: the page loads gizlet-input from gizlet.io.
       - run: ./scripts/dev.sh web
+        env:
+          GIZLET_INPUT_URL: https://gizlet.io/sdk/input/1.js
       - run: ./scripts/dev.sh test-web
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:

@@ -14,7 +14,15 @@ case "$command" in
     done ;;
   installer|test-installer) exec "${PYTHON:-python3}" scripts/installer.py "$command" "$@" ;;
   web) exec bash scripts/web.sh ;;
-  test-web) exec node web/playtest.mjs "$@" ;;
+  test-web)
+    # gizlet-input as Cargo.lock pins gizlet-device-input: the page loads it from /sdk/input/.
+    if [[ -z ${GIZLET_INPUT_SDK:-} ]]; then
+      manifest=$(cargo metadata --locked --format-version=1 --filter-platform wasm32-unknown-emscripten | "${PYTHON:-python3}" -c \
+        'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')
+      export GIZLET_INPUT_SDK="$(dirname "$manifest")/web/src"
+    fi
+    node web/playtest.mjs "$@"
+    exec node web/playtest-hosted.mjs ;;
   test-hosted)
     mkdir -p dist/hosted
     rustc --edition=2021 --crate-type=cdylib --target wasm32-unknown-unknown -C opt-level=2 \

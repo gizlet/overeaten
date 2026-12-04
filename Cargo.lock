@@ -133,6 +133,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gizlet-device-input"
+version = "1.2.0"
+source = "git+https://github.com/gizlet/device-input?tag=v1.2.0#93d588f6332d7ceb3f104428d4a5dbe43eb94a62"
+dependencies = [
+ "libc",
+ "raylib-sys",
+ "serde_json",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -209,8 +219,9 @@ dependencies = [
 
 [[package]]
 name = "overeaten"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
+ "gizlet-device-input",
  "libc",
  "raylib-sys",
  "rayon",
@@ -285,9 +296,10 @@ dependencies = [
 
 [[package]]
 name = "rayui"
-version = "0.1.1"
-source = "git+https://github.com/gizlet/rayui?tag=v0.1.1#89ac50b742cf081a16bf5d1040c0ad1f6d15097c"
+version = "0.3.2"
+source = "git+https://github.com/gizlet/rayui?tag=v0.3.2#df5fb91f0f0e70d06eff7791159fcad88ded465c"
 dependencies = [
+ "gizlet-device-input",
  "libc",
  "raylib-sys",
  "ttf-parser",

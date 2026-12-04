@@ -7,8 +7,10 @@ var Module = {
     statusText.textContent = `Game could not start: ${reason}`;
   },
 };
-globalThis.oveScreen = function (screen) {
-  if (!canvas.dataset.screen) canvas.focus();
+globalThis.oveScreen = function (screen, paused = false) {
+  canvas.dataset.paused = String(paused);
+  // Inside the gizlet.io player the player page keeps the focus and reads the keys.
+  if (!canvas.dataset.screen && !globalThis.gizletInput?.hosted) canvas.focus();
   canvas.dataset.screen = screen;
   statusText.hidden = true;
 };

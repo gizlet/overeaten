@@ -1,6 +1,7 @@
 #!/bin/sh
-# scripts/package.sh [OUT]: builds Overeaten for aarch64 Gizlet OS and
-# assembles the app folder (dist/overeaten by default) and its .gzl.
+# scripts/package.sh [OUT] [TARGET]: builds Overeaten for TARGET (aarch64 Gizlet OS by default, a
+# desktop target, or wasm32-unknown-emscripten for the web) and assembles the app folder
+# (dist/overeaten by default) and its .gzl.
 #
 # Needs Python 3.11+, zig, the Rust target aarch64-unknown-linux-gnu and Gizlet runtime 1's
 # libraylib.so: set GIZLET_RAYLIB_LIB to the folder holding it. gizlet/os
@@ -13,6 +14,17 @@ python=${PYTHON:-python3}
 cd "$root"
 version=$("$python" -c 'import tomllib; print(tomllib.load(open("gizlet.toml", "rb"))["version"])')
 export GIZLET_APP_VERSION="$version"
+
+if [ "$target" = wasm32-unknown-emscripten ]; then
+# The web package: the page the gizlet.io player runs (index.html and what it loads), built by
+# scripts/web.sh with Emscripten active.
+bash scripts/web.sh
+rm -rf "$out"
+mkdir -p "$out"
+cp -R dist/web/. "$out/"
+"$python" scripts/pack.py "$out" "$target"
+exit 0
+fi
 
 if [ "$target" = aarch64-unknown-linux-gnu ]; then
 : "${GIZLET_RAYLIB_LIB:?set GIZLET_RAYLIB_LIB to the folder holding runtime 1 libraylib.so}"

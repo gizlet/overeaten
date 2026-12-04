@@ -9,7 +9,8 @@ addToLibrary({
   ove_restore_save__deps: ["$FS"],
   ove_restore_save() {
     try {
-      const progress = localStorage.getItem("io.gizlet.overeaten.progress.v1");
+      // gizlet-input keeps saves: in the gizlet.io player, which holds them for the sandboxed game, or in localStorage.
+      const progress = globalThis.gizletInput.storage.getItem("io.gizlet.overeaten.progress.v1");
       if (progress !== null) {
         FS.mkdirTree("/save");
         FS.writeFile("/save/progress.txt", progress);
@@ -19,7 +20,7 @@ addToLibrary({
   ove_flush_save__deps: ["$FS"],
   ove_flush_save() {
     try {
-      localStorage.setItem("io.gizlet.overeaten.progress.v1", FS.readFile("/save/progress.txt", { encoding: "utf8" }));
+      globalThis.gizletInput.storage.setItem("io.gizlet.overeaten.progress.v1", FS.readFile("/save/progress.txt", { encoding: "utf8" }));
       return 1;
     } catch { return 0; }
   }
