@@ -8,6 +8,15 @@ import { extname, join } from "node:path";
 const sdk = process.env.GIZLET_INPUT_SDK;
 if (!sdk) throw Error("Set GIZLET_INPUT_SDK to gizlet/device-input's web/src, or run ./scripts/dev.sh test-web");
 
+/** A page built for a site without /sdk/ loads gizlet-input from gizlet.io: answered from GIZLET_INPUT_SDK too. */
+async function routeSdk(page) {
+  await page.route("https://gizlet.io/sdk/input/**", async route => {
+    const file = new URL(route.request().url()).pathname.replace(/^\/sdk\/input\/(?:\d+\.\d+\.\d+\/)?/, "");
+    const body = await readFile(join(sdk, file === "1.js" ? "index.js" : file));
+    await route.fulfill({ body, contentType: "text/javascript", headers: { "access-control-allow-origin": "*" } });
+  });
+}
+
 
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".data": "application/octet-stream" };
 const server = createServer(async (request, response) => {
@@ -38,6 +47,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 560, height: 700 }, hasTouch: true, deviceScaleFactor: 2 });
   await page.addInitScript(() => window.addEventListener("gizlet:resize", event => { window.lastScreenResize = event.detail; }));
   if (!process.argv[2]) await page.addInitScript(() => { globalThis.oveReplay = true; });
+  await routeSdk(page);
   page.on("pageerror", error => console.error(error.message));
   page.on("console", message => { if (["error", "warning"].includes(message.type())) console.error(message.text()); });
   const address = process.argv[2] ?? `http://127.0.0.1:${server.address().port}/overeaten/`;

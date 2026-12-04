@@ -53,6 +53,20 @@ fn browser_framebuffer() -> (i32, i32) {
     unsafe { (ove_screen_pixels(0), ove_screen_pixels(1)) }
 }
 
+/// Whether the game is in front. In a browser that is gizlet-input's answer: inside the gizlet.io
+/// player the game's frame never has the focus, and the player says whether its page is in front.
+#[cfg(target_os = "emscripten")]
+fn window_in_front() -> bool {
+    unsafe extern "C" { fn emscripten_run_script_int(script: *const std::ffi::c_char) -> i32; }
+    let script = c"globalThis.gizletInput?.active ? (globalThis.gizletInput.active() ? 1 : 0) : (document.hasFocus() ? 1 : 0)";
+    unsafe { emscripten_run_script_int(script.as_ptr()) == 1 }
+}
+
+#[cfg(not(target_os = "emscripten"))]
+fn window_in_front() -> bool {
+    unsafe { ffi::IsWindowFocused() }
+}
+
 fn env_size(name: &str) -> Option<(i32, i32)> {
     let v = std::env::var(name).ok()?;
     let (w, h) = v.split_once('x')?;
@@ -206,7 +220,7 @@ fn main() {
         }
         controls.poll(dt, now);
         // Leave the meal waiting while the window is in the background.
-        let focused = KMS || replay || capture.is_some() || unsafe { ffi::IsWindowFocused() };
+        let focused = KMS || replay || capture.is_some() || window_in_front();
         if !focused && app.screen == Screen::Dining && app.paused.is_none() {
             app.paused = Some(0);
         }
@@ -222,11 +236,11 @@ fn main() {
         }
         app.prepare();
         #[cfg(target_os = "emscripten")]
-        if reported_screen != Some(app.screen) {
+        if reported_screen != Some((app.screen, app.paused.is_some())) {
             unsafe extern "C" { fn emscripten_run_script(script: *const std::ffi::c_char); }
-            let script = CString::new(format!("globalThis.oveScreen('{:?}')", app.screen)).unwrap();
+            let script = CString::new(format!("globalThis.oveScreen('{:?}', {})", app.screen, app.paused.is_some())).unwrap();
             unsafe { emscripten_run_script(script.as_ptr()) };
-            reported_screen = Some(app.screen);
+            reported_screen = Some((app.screen, app.paused.is_some()));
         }
         prof::mark("update");
         let view = gfx::begin_frame();

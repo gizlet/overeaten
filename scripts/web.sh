@@ -23,7 +23,11 @@ cargo rustc --release --locked --target "$target" --bin overeaten -- \
   -C link-arg=--preload-file -C link-arg=assets/audio@/assets/audio
 cp "target/$target/release/overeaten.js" "target/$target/release/overeaten.wasm" dist/web/
 cp "$(dirname "$(find "target/$target/release" -name '*.data' -print -quit)")/"*.data dist/web/
-cp web/index.html web/player.js web/handheld.js web/handheld.css dist/web/
+cp web/player.js web/handheld.js web/handheld.css dist/web/
+# The page loads gizlet-input from /sdk/input/1.js on the host serving it (gameplay.gizlet.io, a
+# mirror's gameplay host, a test server). A site without /sdk/, such as GitHub Pages, sets
+# GIZLET_INPUT_URL=https://gizlet.io/sdk/input/1.js.
+sed "s|\"/sdk/input/1.js\"|\"${GIZLET_INPUT_URL:-/sdk/input/1.js}\"|" web/index.html > dist/web/index.html
 mkdir -p dist/web/licenses
 cp LICENSE assets/fonts/noto_ofl.txt assets/licenses/* dist/web/licenses/
 rayui=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c \

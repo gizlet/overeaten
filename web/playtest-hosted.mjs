@@ -11,6 +11,15 @@ import { extname, join } from "node:path";
 const sdk = process.env.GIZLET_INPUT_SDK;
 if (!sdk) throw Error("Set GIZLET_INPUT_SDK to gizlet/device-input's web/src, or run ./scripts/dev.sh test-web");
 
+/** A page built for a site without /sdk/ loads gizlet-input from gizlet.io: answered from GIZLET_INPUT_SDK too. */
+async function routeSdk(page) {
+  await page.route("https://gizlet.io/sdk/input/**", async route => {
+    const file = new URL(route.request().url()).pathname.replace(/^\/sdk\/input\/(?:\d+\.\d+\.\d+\/)?/, "");
+    const body = await readFile(join(sdk, file === "1.js" ? "index.js" : file));
+    await route.fulfill({ body, contentType: "text/javascript", headers: { "access-control-allow-origin": "*" } });
+  });
+}
+
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".data": "application/octet-stream" };
 const HOST = `<!doctype html><meta charset="utf-8"><title>player</title>
 <style>html,body{margin:0;height:100%;background:#000}iframe{width:100%;height:100%;border:0;display:block}</style>
@@ -59,6 +68,7 @@ const port = server.address().port;
 const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 try {
   const page = await browser.newPage({ viewport: { width: 1024, height: 576 } });
+  await routeSdk(page);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(() => { globalThis.oveReplay = true; });
@@ -112,6 +122,27 @@ try {
   await screen("Result");
   if (errors.length) throw Error(`Page errors: ${errors.join("; ")}`);
   console.log("Played inside the sandboxed player frame through to the bill");
+
+  // A real meal, without the replay: the frame never has the focus, and the game must not pause
+  // for that; it pauses when the player page goes to the background.
+  const live = await browser.newPage({ viewport: { width: 1024, height: 576 } });
+  await routeSdk(live);
+  live.on("pageerror", error => errors.push(error.message));
+  await live.goto(`http://127.0.0.1:${port}/host.html`);
+  const liveGame = live.frameLocator("#game");
+  const liveScreen = name => liveGame.locator(`canvas[data-screen="${name}"]`).waitFor({ timeout: 60_000 });
+  const livePress = async key => { await live.keyboard.down(key); await live.waitForTimeout(350); await live.keyboard.up(key); await live.waitForTimeout(350); };
+  await liveScreen("Title");
+  for (const next of ["Heroes", "Levels", "Dining"]) {
+    await livePress("Enter");
+    await liveScreen(next);
+  }
+  await live.waitForTimeout(1500);
+  if (await liveGame.locator('canvas[data-paused="true"]').count()) throw Error("The meal paused while the player was in front");
+  await live.evaluate(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); });
+  await liveGame.locator('canvas[data-paused="true"]').waitFor({ timeout: 5_000 });
+  if (errors.length) throw Error(`Page errors: ${errors.join("; ")}`);
+  console.log("The meal ran while the player was in front, and paused when it went to the background");
 } finally {
   await browser.close();
   server.close();

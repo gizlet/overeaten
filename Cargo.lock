@@ -134,8 +134,8 @@ dependencies = [
 
 [[package]]
 name = "gizlet-device-input"
-version = "1.1.0"
-source = "git+https://github.com/gizlet/device-input?tag=v1.1.0#8477802f12b365fc87d518e2e2f1cd9accb7c753"
+version = "1.2.0"
+source = "git+https://github.com/gizlet/device-input?tag=v1.2.0#93d588f6332d7ceb3f104428d4a5dbe43eb94a62"
 dependencies = [
  "libc",
  "raylib-sys",
@@ -296,8 +296,8 @@ dependencies = [
 
 [[package]]
 name = "rayui"
-version = "0.3.1"
-source = "git+https://github.com/gizlet/rayui?tag=v0.3.1#3b2af54a9ae286d1c41284afa600cb274b75f9f4"
+version = "0.3.2"
+source = "git+https://github.com/gizlet/rayui?tag=v0.3.2#df5fb91f0f0e70d06eff7791159fcad88ded465c"
 dependencies = [
  "gizlet-device-input",
  "libc",
