@@ -52,7 +52,9 @@ const server = createServer(async (request, response) => {
   const name = path === "/overeaten/" ? "index.html" : /^\/overeaten\/([\w.-]+)$/.exec(path)?.[1];
   try {
     if (!name || !types[extname(name)]) throw Error();
-    const bytes = await readFile(new URL(`../dist/web/${name}`, import.meta.url));
+    let bytes = await readFile(new URL(`../dist/web/${name}`, import.meta.url));
+    // As a web package has it, whatever the build was for: gizlet-input from /sdk/ on the same host.
+    if (name === "index.html") bytes = Buffer.from(bytes.toString().replace(/"gizlet-input": "[^"]*"/, '"gizlet-input": "/sdk/input/1.js"'));
     // As gameplay.gizlet.io serves them (gizlet/gizlet src/play.ts).
     const headers = { "Content-Type": types[extname(name)], "Access-Control-Allow-Origin": "*" };
     const self = `http://${request.headers.host}`;
