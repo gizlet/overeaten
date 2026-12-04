@@ -7,8 +7,13 @@ export CMAKE_TOOLCHAIN_FILE_wasm32_unknown_emscripten="$EMSDK/upstream/emscripte
 export BINDGEN_EXTRA_CLANG_ARGS_wasm32_unknown_emscripten="--sysroot=$sysroot"
 export EMCC_CFLAGS="-sUSE_GLFW=3"
 mkdir -p dist/web
+# The controls come from gizlet-input on the page, through gizlet-device-input's emscripten library.
+device_input=$(cargo metadata --locked --format-version=1 --filter-platform "$target" | "${PYTHON:-python3}" -c \
+  'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gizlet-device-input"))')
+device_input=$(dirname "$device_input")
 cargo rustc --release --locked --target "$target" --bin overeaten -- \
   -C link-arg=--js-library -C "link-arg=$PWD/web/saves.js" \
+  -C link-arg=--js-library -C "link-arg=$device_input/web/src/emscripten.js" \
   -C link-arg=-sASYNCIFY -C link-arg=-sASYNCIFY_STACK_SIZE=131072 \
   -C link-arg=-sALLOW_MEMORY_GROWTH=1 -C link-arg=-sSTACK_SIZE=4194304 \
   -C link-arg=-sGL_ENABLE_GET_PROC_ADDRESS=1 -C link-arg=-sUSE_GLFW=3 \
@@ -25,4 +30,5 @@ rayui=$(cargo metadata --locked --format-version=1 --filter-platform "$target" |
   'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rayui"))')
 rayui=$(dirname "$rayui")
 cp "$rayui/LICENSE" dist/web/licenses/rayui-MIT.txt
+cp "$device_input/LICENSE" dist/web/licenses/gizlet-device-input-MIT.txt
 cp "$rayui"/fonts/{Inter-OFL.txt,SpaceGrotesk-OFL.txt,DroidSansFallback-LICENSE.txt} dist/web/licenses/

@@ -20,15 +20,11 @@
 mod app;
 mod assets;
 mod cards;
-#[cfg(all(target_os = "linux", feature = "gizlet-os"))]
-mod evdev;
 mod fx;
 mod game;
 mod gfx;
 mod hero;
 mod input;
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod input_config;
 mod level;
 mod m3;
 mod mesh;

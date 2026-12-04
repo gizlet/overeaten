@@ -14,13 +14,13 @@ Version 0.2 opens **Carousel Sushi · 转转寿司** with eight rooms, each with
 
 ## Getting the code
 
-Open the cartridge in the Store and choose **Play online** for the handheld player. Choose **Key labels** to see the keyboard mapping on each control. [Play Overeaten](https://gizlet.github.io/overeaten/) · [Desktop downloads](https://github.com/gizlet/overeaten/releases/latest) · [Gizlet Store](https://gizlet.io/github.com/gizlet/overeaten)
+Open the cartridge in the Store and choose **Play online**: the gizlet.io player runs the release's web package. It reads the keyboard, controllers and its on-screen buttons with your mapping from [gizlet.io/controllers](https://gizlet.io/controllers), and keeps your progress. Choose **Key labels** to see the keys on each control. [Play Overeaten](https://gizlet.io/play/github.com/gizlet/overeaten) · [Desktop downloads](https://github.com/gizlet/overeaten/releases/latest) · [Gizlet Store](https://gizlet.io/github.com/gizlet/overeaten)
 
-In the browser, move with the arrow keys. Use `1`–`4` for A, B, X and Y, `5` for Select, `6` for Start, and `[` and `]` for L and R. Enter also presses A, and Esc presses B.
+In the browser the default keys are the same as on the desktop, below. Escape, Tab and the modifier keys stay with the browser.
 
 The universal Mac disk image contains an app for Apple Silicon and Intel. Drag it to Applications. On Windows x64, run the installer and open Overeaten from the Start menu. The sample CI builds an ad-hoc-signed Mac app and an unsigned Windows installer. macOS Gatekeeper and Windows SmartScreen can flag these downloads. The Mac packager accepts `MAC_SIGN_IDENTITY` and `MAC_NOTARY_PROFILE` for a notarized release.
 
-The cross-platform sample follows [gizlet-dev's distribution guide](https://github.com/gizlet/skill/blob/main/skills/gizlet-dev/references/distribution.md). For the browser build, activate Emscripten 7.0.1, install the Rust `wasm32-unknown-emscripten` target and run `./scripts/dev.sh web`. Serve `dist/web` over HTTP. Run `npm ci --prefix web`, `web/node_modules/.bin/playwright install chromium` and `./scripts/dev.sh test-web` for the browser playtest.
+The cross-platform sample follows [gizlet-dev's distribution guide](https://github.com/gizlet/skill/blob/main/skills/gizlet-dev/references/distribution.md). For the browser build, activate Emscripten 7.0.1, install the Rust `wasm32-unknown-emscripten` target and run `./scripts/dev.sh web`; `./scripts/dev.sh package wasm32-unknown-emscripten` packs it as the web package. The page reads its controls and keeps its saves through gizlet-input, which it loads from `/sdk/input/1.js` on the host serving it ([gizlet/device-input](https://github.com/gizlet/device-input)). Run `npm ci --prefix web`, `web/node_modules/.bin/playwright install chromium` and `./scripts/dev.sh test-web`: it plays the page on its own and inside a sandboxed frame on another origin, as the gizlet.io player shows it.
 
 Models, textures, sounds and the font are stored with [Git LFS](https://git-lfs.com) (`.gitattributes`). Install it before cloning, or fetch them afterwards:
 
@@ -56,8 +56,8 @@ The macOS and Windows Store builds use the current Gizlet profile’s bindings f
 | I | X | The album |
 | U | Y | Show or hide the stats panel |
 | Q / E | L1 / R1 | Turn the album's books |
-| Esc or P | Start | Pause; settle the bill once the task is done |
-| Tab | Select | 中文/English |
+| P | Start | Pause; settle the bill once the task is done |
+| O | Select | 中文/English |
 
 Gamepads work too. The window opens at the largest 4:3 size that fits the screen and can be resized; the picture is the device's 640×480 canvas, scaled, with the 3D scene drawn at the window's full resolution.
 
@@ -68,7 +68,7 @@ The stats panel (Y) shows the frame rate with a frame-time graph, CPU load of th
 | `GIZLET_SAVE_DIR` | Where progress is saved; `./save` by default |
 | `GIZLET_LANG=en` | Start in English (Simplified Chinese otherwise; Select switches and remembers) |
 | `GIZLET_INPUT_CONFIG` | The current desktop profile’s keyboard and controller bindings and stick dead zones |
-| `GIZLET_SWAP_AB=1` | Swap A and B when using the default layout |
+| `GIZLET_SWAP_AB=1` | Swap A and B on controllers when `GIZLET_INPUT_CONFIG` gives no mapping |
 | `OVEREATEN_WINDOW=640x480` | Window size |
 | `OVEREATEN_UNLOCK=1` | Every room and hero open |
 | `OVEREATEN_STATS=1` | Start with the stats panel shown (Y toggles it) |
@@ -160,7 +160,7 @@ Gizlet Store validation. Rerun the original CI run to retry a failed release.
 | `src/assets.rs` | Loading models, textures and sounds |
 | `src/stats.rs` | CPU, memory, temperature and clock readings (from gizlet/little-prince) |
 | `src/gfx.rs`, `src/fx.rs` | The 640×480 canvas, shapes, text atlases and interface text through rayui; particles, floating numbers, banners and shake |
-| `src/input.rs`, `src/evdev.rs` | Keyboard, gamepads and, on Gizlet OS, the handheld's evdev devices |
+| `src/input.rs` | The Gizlet buttons from [gizlet-device-input](https://github.com/gizlet/device-input): keyboard, gamepads and, on Gizlet OS, the handheld's evdev devices |
 | `src/save.rs` | Stars, best scores, cards and the hero in `GIZLET_SAVE_DIR/progress.txt` |
 | `src/text.rs` | Interface strings in Chinese and English |
 | `scripts/assets.py`, `scripts/assets.lock.json` | Fetching and baking the CC0 models and textures |

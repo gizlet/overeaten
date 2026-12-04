@@ -1,7 +1,7 @@
 [package]
 name = "overeaten"
 description = "Overeaten · 自助大胃王: a 3D all-you-can-eat game for Gizlet OS. You do the eating."
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.88"
@@ -14,15 +14,14 @@ path = "src/main.rs"
 [features]
 # Gizlet OS: link Gizlet runtime 1's libraylib.so.600 (DRM, OpenGL ES 3)
 # instead of letting raylib-sys build a desktop raylib. See build.rs.
-gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os"]
+# The handheld's controls come from evdev through gizlet-device-input.
+gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev"]
 
 [dependencies]
 raylib-sys = "6.0"
 rayon = "1"
-rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.1.1" }
-
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-serde_json = "1"
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.3.1" }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.1.0", features = ["raylib"] }
 
 [dev-dependencies]
 serde_json = "1"

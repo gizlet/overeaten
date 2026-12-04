@@ -8,7 +8,8 @@ var Module = {
   },
 };
 globalThis.oveScreen = function (screen) {
-  if (!canvas.dataset.screen) canvas.focus();
+  // Inside the gizlet.io player the player page keeps the focus and reads the keys.
+  if (!canvas.dataset.screen && !globalThis.gizletInput?.hosted) canvas.focus();
   canvas.dataset.screen = screen;
   statusText.hidden = true;
 };

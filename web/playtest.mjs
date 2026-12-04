@@ -1,11 +1,27 @@
 import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { extname, join } from "node:path";
+
+// gizlet-input, which the page loads from /sdk/input/ on its own host: gizlet/device-input's web/src
+// (./scripts/dev.sh test-web passes the copy Cargo.lock pins).
+const sdk = process.env.GIZLET_INPUT_SDK;
+if (!sdk) throw Error("Set GIZLET_INPUT_SDK to gizlet/device-input's web/src, or run ./scripts/dev.sh test-web");
+
 
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".wasm": "application/wasm", ".data": "application/octet-stream" };
 const server = createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;
+  const sdkFile = /^\/sdk\/input\/(?:\d+\.\d+\.\d+\/)?([\w.-]+\.js)$/.exec(path)?.[1];
+  if (sdkFile) {
+    try {
+      const body = await readFile(join(sdk, sdkFile === "1.js" ? "index.js" : sdkFile));
+      response.writeHead(200, { "Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*" });
+      return response.end(body);
+    } catch {
+      return response.writeHead(404).end();
+    }
+  }
   const name = path === "/overeaten/" ? "index.html" : /^\/overeaten\/([\w.-]+)$/.exec(path)?.[1];
   try {
     if (!name || !types[extname(name)]) throw Error();
@@ -36,25 +52,22 @@ try {
   };
   await screen("Title");
   await context.locator("canvas").click();
-  await press("5");
+  await press("KeyO");
   const savedLanguage = () => page.evaluate(() => localStorage.getItem("io.gizlet.overeaten.progress.v1")?.match(/^lang (\w+)/m)?.[1]);
   const firstLanguage = await savedLanguage();
   if (!firstLanguage) throw Error("Language change was not saved");
   await page.reload();
   await screen("Title");
   await context.locator("canvas").click();
-  await press("5");
+  await press("KeyO");
   if (await savedLanguage() === firstLanguage) throw Error("Language was not restored after reload");
   const toggle = page.locator("#key-labels");
-  await page.keyboard.down("ArrowUp");
   await toggle.click();
-  await page.keyboard.up("ArrowUp");
-  await page.locator('[data-button="up"].pressed').waitFor({ state: "detached" });
   await page.locator('[data-button="a"] kbd').waitFor({ state: "visible" });
   if (await page.locator("[data-button] kbd:visible").count() !== 12) throw Error("Missing button labels");
-  await press("1");
+  await press("KeyK");
   await screen("Heroes");
-  await press("Escape");
+  await press("KeyJ");
   await screen("Title");
   await toggle.press("Enter");
   await page.locator('[data-button="a"] kbd').waitFor({ state: "hidden" });
