@@ -127,12 +127,14 @@ try {
 
   // A real meal, without the replay: the frame never has the focus, and the game must not pause
   // for that; it pauses when the player page goes to the background.
+  // One game at a time: software WebGL on CI is slow with two.
+  await page.close();
   const live = await browser.newPage({ viewport: { width: 1024, height: 576 } });
   await routeSdk(live);
   live.on("pageerror", error => errors.push(error.message));
   await live.goto(`http://127.0.0.1:${port}/host.html`);
   const liveGame = live.frameLocator("#game");
-  const liveScreen = name => liveGame.locator(`canvas[data-screen="${name}"]`).waitFor({ timeout: 60_000 });
+  const liveScreen = name => liveGame.locator(`canvas[data-screen="${name}"]`).waitFor({ timeout: 120_000 });
   const livePress = async key => { await live.keyboard.down(key); await live.waitForTimeout(350); await live.keyboard.up(key); await live.waitForTimeout(350); };
   await liveScreen("Title");
   for (const next of ["Heroes", "Levels", "Dining"]) {
