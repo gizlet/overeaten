@@ -55,7 +55,7 @@ const server = createServer(async (request, response) => {
     let bytes = await readFile(new URL(`../dist/web/${name}`, import.meta.url));
     // As a web package has it, whatever the build was for: gizlet-input from /sdk/ on the same host.
     if (name === "index.html") bytes = Buffer.from(bytes.toString().replace(/"gizlet-input": "[^"]*"/, '"gizlet-input": "/sdk/input/1.js"'));
-    // As gameplay.gizlet.io serves them (gizlet/gizlet src/play.ts).
+    // As gizlet.io serves them under /play/... (gizlet/gizlet src/play.ts): a sandbox CSP allowing this host.
     const headers = { "Content-Type": types[extname(name)], "Access-Control-Allow-Origin": "*" };
     const self = `http://${request.headers.host}`;
     if (name.endsWith(".html")) headers["Content-Security-Policy"] = `sandbox allow-scripts allow-pointer-lock; default-src ${self} data: blob:; script-src ${self} blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src ${self} 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
