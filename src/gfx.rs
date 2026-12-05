@@ -642,6 +642,8 @@ pub fn tri(a: (f32, f32), b: (f32, f32), c: (f32, f32), col: Color) {
     if col.a == 0 {
         return;
     }
+    let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    let (b, c) = if cross > 0.0 { (c, b) } else { (b, c) };
     if let Some(atlas) = shape_atlas() {
         unsafe {
             ffi::rlSetTexture(atlas.id);
@@ -652,8 +654,6 @@ pub fn tri(a: (f32, f32), b: (f32, f32), c: (f32, f32), col: Color) {
         }
         return;
     }
-    let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-    let (b, c) = if cross > 0.0 { (c, b) } else { (b, c) };
     unsafe { ffi::DrawTriangle(v(a.0, a.1), v(b.0, b.1), v(c.0, c.1), col) }
 }
 
