@@ -524,7 +524,7 @@ pub fn simplify(
         let nd = vn3(pid_verts[u][0]).dot(vn3(pid_verts[v][0])).max(0.0);
         scored.push((d * (1.0 + 4.0 * (1.0 - nd)), u, v));
     }
-    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
     let mut vp: Vec<usize> = (0..nv).collect();
     let mut pp: Vec<usize> = (0..np).collect();
@@ -621,7 +621,7 @@ pub fn simplify(
                 let new_n = (vp3(nb) - vp3(na)).cross(vp3(nc) - vp3(na));
                 let ol = old_n.len();
                 let nl = new_n.len();
-                if ol > 1e-10 && nl > 1e-10 && old_n.dot(new_n) < 0.30 * ol * nl {
+                if ol > 1e-10 && (nl <= 1e-10 || old_n.dot(new_n) < 0.30 * ol * nl) {
                     flip = true;
                     break;
                 }
