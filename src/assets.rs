@@ -75,6 +75,10 @@ impl Assets {
         self.props.get(name).unwrap_or_else(|| panic!("no model named {name}"))
     }
 
+    pub fn prop_lod(&self, name: &str) -> &Prop {
+        self.props.get(&format!("{name}#lod")).unwrap_or_else(|| self.prop(name))
+    }
+
     pub fn tex(&self, name: &str) -> usize {
         *self.by_name.get(name).unwrap_or_else(|| panic!("no texture named {name}"))
     }
@@ -209,7 +213,15 @@ pub fn load(audio: bool) -> Result<(), String> {
     );
     let sushi = add("sushi", sushi_atlas());
     let mut props = HashMap::new();
-    for (name, parts) in pack.models {
+    let use_lod = crate::mesh::handheld_lod();
+    for (name, mut parts) in pack.models {
+        if use_lod && name != "plate" && name != "bowl_small" {
+            for p in &mut parts {
+                if p.idx.len() / 3 >= 250 {
+                    crate::mesh::simplify(&mut p.pos, &mut p.nrm, &mut p.uv, &mut p.col, &mut p.idx, &[], 0.45, 0.72);
+                }
+            }
+        }
         let meshes = parts
             .iter()
             .map(|p| {
@@ -236,6 +248,22 @@ pub fn load(audio: bool) -> Result<(), String> {
         let part = Part { tex: Some(sushi), pos: b.pos, nrm: b.nrm, uv: b.uv, col: b.col, idx: b.idx };
         let (lo, hi) = bounds(std::slice::from_ref(&part));
         props.insert(name.to_string(), Prop { meshes: vec![(mesh, Some(sushi))], parts: vec![part], lo, hi });
+    }
+    for (name, b) in crate::sushi::belt_models() {
+        let mesh = b.upload(false);
+        let part = Part { tex: Some(sushi), pos: b.pos, nrm: b.nrm, uv: b.uv, col: b.col, idx: b.idx };
+        let (lo, hi) = bounds(std::slice::from_ref(&part));
+        props.insert(format!("{name}#lod"), Prop { meshes: vec![(mesh, Some(sushi))], parts: vec![part], lo, hi });
+    }
+    let rest = by_name.get("restaurant.png").copied().or_else(|| by_name.get("restaurant").copied());
+    debug_assert!(rest.is_some(), "restaurant.png texture missing from props.mesh");
+    if let Some(rest) = rest {
+        for (name, b) in [("plate#lod", crate::sushi::plate_lod()), ("bowl_small#lod", crate::sushi::bowl_lod())] {
+            let mesh = b.upload(false);
+            let part = Part { tex: Some(rest), pos: b.pos, nrm: b.nrm, uv: b.uv, col: b.col, idx: b.idx };
+            let (lo, hi) = bounds(std::slice::from_ref(&part));
+            props.insert(name.to_string(), Prop { meshes: vec![(mesh, Some(rest))], parts: vec![part], lo, hi });
+        }
     }
     let sounds = audio.then(|| {
         let s = |n: &str| unsafe { ffi::LoadSound(cstr(&dir.join("audio").join(n)).as_ptr()) };

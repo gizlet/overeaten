@@ -11,15 +11,80 @@ use crate::rules::{Art, Book, Card, Hue, Lang, Rarity, DISHES, GOLDEN};
 use crate::scene::{food_at, plate_at, prop_at};
 use crate::ui::pal::*;
 use raylib_sys::{self as ffi, Color, Rectangle, RenderTexture2D, Texture2D, Vector2};
+use std::cell::Cell;
 use std::f32::consts::PI;
 
 /// Portrait size in pixels: a card's art window at 2× the canvas.
 pub const PW: i32 = 192;
 pub const PH: i32 = 176;
+const ATLAS_COLS: i32 = 6;
+const ATLAS_ROWS: i32 = 6;
+
+const BACK_W: f32 = 118.0;
+const BACK_H: f32 = 162.0;
+const BACK_PAD_X: f32 = 4.0;
+const BACK_PAD_Y: f32 = 4.0;
+const BACK_SCALE: f32 = 2.0;
+
+thread_local! {
+    static BACK_ATLAS: Cell<Option<Texture2D>> = const { Cell::new(None) };
+}
+
+/// A portrait image slice inside the shared portrait atlas or the detail FBO.
+#[derive(Clone, Copy)]
+pub struct Pic {
+    pub tex: Texture2D,
+    pub src: Rectangle,
+}
+
+/// Pre-bakes both card-back designs (`?` and `吃`) into a single straight-alpha 2× texture
+/// before drawing so blitting uses standard `BLEND_ALPHA` with zero blend-mode flushes.
+pub fn prepare_backs() {
+    BACK_ATLAS.with(|slot| {
+        if slot.get().is_some() {
+            return;
+        }
+        let tw = (BACK_W * BACK_SCALE) as i32;
+        let th = (BACK_H * BACK_SCALE) as i32;
+        let tex = gfx::bake_straight_alpha(tw * 2, th, || {
+            for (slot_i, unknown) in [(0, true), (1, false)] {
+                gfx::transformed(slot_i as f32 * tw as f32, 0.0, 0.0, BACK_SCALE, BACK_SCALE, || {
+                    draw_back_raw(BACK_PAD_X, BACK_PAD_Y, 108.0, 150.0, unknown);
+                });
+            }
+        });
+        if let Some(t) = tex {
+            slot.set(Some(t));
+        }
+    });
+}
+
+pub fn unload_backs() {
+    BACK_ATLAS.with(|slot| {
+        if let Some(tex) = slot.take() {
+            unsafe { ffi::UnloadTexture(tex) };
+        }
+    });
+}
 
 pub struct Portraits {
-    made: Vec<(Art, RenderTexture2D)>,
+    atlas: Option<RenderTexture2D>,
+    made: Vec<(Art, Rectangle)>,
     detail: Option<RenderTexture2D>,
+}
+
+impl Drop for Portraits {
+    fn drop(&mut self) {
+        if !unsafe { ffi::IsWindowReady() } {
+            return;
+        }
+        if let Some(rt) = self.atlas.take() {
+            unsafe { ffi::UnloadRenderTexture(rt) };
+        }
+        if let Some(rt) = self.detail.take() {
+            unsafe { ffi::UnloadRenderTexture(rt) };
+        }
+    }
 }
 
 /// Every card face's picture.
@@ -34,39 +99,78 @@ fn arts() -> Vec<Art> {
 
 impl Portraits {
     pub fn new() -> Portraits {
-        Portraits { made: Vec::new(), detail: None }
+        Portraits { atlas: None, made: Vec::new(), detail: None }
     }
 
-    /// Renders every portrait; call outside drawing.
+    /// Renders every portrait into one shared 6×6 atlas; call outside drawing.
     pub fn render_all(&mut self, gl: &Gl, heroes: &mut [Hero]) {
         for h in heroes.iter_mut() {
             h.update(0.5, Act::Idle, 0.0);
         }
-        for art in arts() {
-            let rt = unsafe { ffi::LoadRenderTexture(PW, PH) };
-            unsafe { ffi::SetTextureFilter(rt.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32) };
-            paint(gl, heroes, art, 0.0, 0.0, rt);
-            self.made.push((art, rt));
+        let all = arts();
+        debug_assert!(all.len() <= (ATLAS_COLS * ATLAS_ROWS) as usize);
+        let aw = PW * ATLAS_COLS;
+        let ah = PH * ATLAS_ROWS;
+        let atlas = unsafe { ffi::LoadRenderTexture(aw, ah) };
+        unsafe {
+            ffi::SetTextureFilter(atlas.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+            ffi::BeginTextureMode(atlas);
+            ffi::ClearBackground(Color { r: 0, g: 0, b: 0, a: 0 });
+            ffi::EndTextureMode();
         }
+        let scratch = unsafe { ffi::LoadRenderTexture(PW, PH) };
+        unsafe { ffi::SetTextureFilter(scratch.texture, ffi::TextureFilter::TEXTURE_FILTER_POINT as i32) };
+        for (idx, art) in all.into_iter().enumerate() {
+            let col = idx as i32 % ATLAS_COLS;
+            let row = idx as i32 / ATLAS_COLS;
+            paint(gl, heroes, art, 0.0, 0.0, scratch);
+            let src = Rectangle { x: 0.0, y: 0.0, width: PW as f32, height: -(PH as f32) };
+            let dst = Rectangle { x: (col * PW) as f32, y: (row * PH) as f32, width: PW as f32, height: PH as f32 };
+            unsafe {
+                ffi::BeginTextureMode(atlas);
+                ffi::rlDrawRenderBatchActive();
+                ffi::rlDisableColorBlend();
+                ffi::DrawTexturePro(scratch.texture, src, dst, Vector2 { x: 0.0, y: 0.0 }, 0.0, WHITE);
+                ffi::rlDrawRenderBatchActive();
+                ffi::rlEnableColorBlend();
+                ffi::EndTextureMode();
+            }
+            let tile = Rectangle {
+                x: (col * PW) as f32,
+                y: (ah - (row + 1) * PH) as f32,
+                width: PW as f32,
+                height: -(PH as f32),
+            };
+            self.made.push((art, tile));
+        }
+        unsafe { ffi::UnloadRenderTexture(scratch) };
+        self.atlas = Some(atlas);
     }
 
-    pub fn get(&self, art: Art) -> Option<Texture2D> {
-        self.made.iter().find(|(a, _)| *a == art).map(|(_, rt)| rt.texture)
+    pub fn get(&self, art: Art) -> Option<Pic> {
+        let atlas = self.atlas?;
+        self.made.iter().find(|(a, _)| *a == art).map(|(_, src)| Pic { tex: atlas.texture, src: *src })
     }
 
     /// Renders the enlarged card's picture turning; call outside drawing.
-    pub fn render_detail(&mut self, gl: &Gl, heroes: &[Hero], art: Art, turn: f32, t: f32) -> Texture2D {
+    pub fn render_detail(&mut self, gl: &Gl, heroes: &[Hero], art: Art, turn: f32, t: f32) -> Pic {
         let rt = *self.detail.get_or_insert_with(|| unsafe {
             let rt = ffi::LoadRenderTexture(PW * 2, PH * 2);
             ffi::SetTextureFilter(rt.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
             rt
         });
         paint(gl, heroes, art, turn, t, rt);
-        rt.texture
+        Pic {
+            tex: rt.texture,
+            src: Rectangle { x: 0.0, y: 0.0, width: rt.texture.width as f32, height: -(rt.texture.height as f32) },
+        }
     }
 
-    pub fn detail(&self) -> Option<Texture2D> {
-        self.detail.map(|rt| rt.texture)
+    pub fn detail(&self) -> Option<Pic> {
+        self.detail.map(|rt| Pic {
+            tex: rt.texture,
+            src: Rectangle { x: 0.0, y: 0.0, width: rt.texture.width as f32, height: -(rt.texture.height as f32) },
+        })
     }
 }
 
@@ -172,22 +276,16 @@ fn book_color(b: Book) -> (Color, Color) {
     }
 }
 
-/// Draws a texture into a rectangle; render textures are stored upside down.
-pub fn blit(t: Texture2D, x: f32, y: f32, w: f32, h: f32, flipped: bool, tint: Color) {
-    let src = Rectangle {
-        x: 0.0,
-        y: 0.0,
-        width: t.width as f32,
-        height: if flipped { -(t.height as f32) } else { t.height as f32 },
-    };
+/// Draws a portrait slice into `(x, y, w, h)`.
+pub fn blit(p: Pic, x: f32, y: f32, w: f32, h: f32, tint: Color) {
     unsafe {
-        ffi::DrawTexturePro(t, src, Rectangle { x, y, width: w, height: h }, Vector2 { x: 0.0, y: 0.0 }, 0.0, tint);
+        ffi::DrawTexturePro(p.tex, p.src, Rectangle { x, y, width: w, height: h }, Vector2 { x: 0.0, y: 0.0 }, 0.0, tint);
     }
 }
 
 /// A card's face, its top-left at `(x, y)`; `pic` is its portrait.
 #[allow(clippy::too_many_arguments)]
-pub fn face(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Texture2D>, lang: Lang, t: f32) {
+pub fn face(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Pic>, lang: Lang, t: f32) {
     let s = w / 108.0;
     let (edge, light) = rarity_color(card.rarity);
     rrect(x + 2.0 * s, y + 4.0 * s, w, h, 9.0 * s, fade(INK, 0.35));
@@ -205,15 +303,18 @@ pub fn face(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Te
         let (pw, ph) = (iw, iw * PH as f32 / PW as f32);
         let py = iy + ih - ph;
         if card.rarity == Rarity::Holo {
+            let tw = p.tex.width.max(1) as f32;
+            let th = p.tex.height.max(1) as f32;
             let u = &gl.holo;
             u.f("time", t);
             u.f("strength", 0.55);
             u.f("tilt", x * 0.004);
+            u.v4("uvRect", [p.src.x / tw, p.src.y / th, p.src.width.abs() / tw, p.src.height.abs() / th]);
             unsafe { ffi::BeginShaderMode(u.shader) };
-            blit(p, ix, py, pw, ph, true, WHITE);
+            blit(p, ix, py, pw, ph, WHITE);
             unsafe { ffi::EndShaderMode() };
         } else {
-            blit(p, ix, py, pw, ph, true, WHITE);
+            blit(p, ix, py, pw, ph, WHITE);
         }
     }
     gfx::rrect_lines(ix, iy, iw, ih, 4.0 * s, 1.5 * s, fade(edge, 0.8));
@@ -258,6 +359,30 @@ pub fn face(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Te
 
 /// A card's back, with a question mark for undiscovered cards.
 pub fn back(x: f32, y: f32, w: f32, h: f32, unknown: bool) {
+    if let Some(tex) = BACK_ATLAS.with(|s| s.get()) {
+        let tw = BACK_W * BACK_SCALE;
+        let th = BACK_H * BACK_SCALE;
+        let sx = if unknown { 0.0 } else { tw };
+        let scale_x = w / 108.0;
+        let scale_y = h / 150.0;
+        gfx::blit_tex(
+            tex,
+            sx,
+            0.0,
+            tw,
+            th,
+            x - BACK_PAD_X * scale_x,
+            y - BACK_PAD_Y * scale_y,
+            BACK_W * scale_x,
+            BACK_H * scale_y,
+            WHITE,
+        );
+        return;
+    }
+    draw_back_raw(x, y, w, h, unknown);
+}
+
+fn draw_back_raw(x: f32, y: f32, w: f32, h: f32, unknown: bool) {
     let s = w / 108.0;
     rrect(x + 2.0 * s, y + 4.0 * s, w, h, 9.0 * s, fade(INK, 0.3));
     rrect(x, y, w, h, 9.0 * s, TOMATO);
@@ -280,7 +405,7 @@ pub fn back(x: f32, y: f32, w: f32, h: f32, unknown: bool) {
 
 /// A card turning over: `k` 0 shows the back, 1 the face.
 #[allow(clippy::too_many_arguments)]
-pub fn flipping(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Texture2D>, lang: Lang, t: f32, k: f32) {
+pub fn flipping(gl: &Gl, x: f32, y: f32, w: f32, h: f32, card: &Card, pic: Option<Pic>, lang: Lang, t: f32, k: f32) {
     let k = k.clamp(0.0, 1.0);
     let sx = (k * PI).cos().abs().max(0.02);
     let cx = x + w / 2.0;

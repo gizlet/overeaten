@@ -72,25 +72,11 @@ pub fn bar(x: f32, y: f32, w: f32, h: f32, k: f32, fill: Color) {
 
 /// A five-pointed star; `fill` 0..1 fills it from the left.
 pub fn star(x: f32, y: f32, r: f32, fill: f32, on: Color, off: Color) {
-    let pts: Vec<(f32, f32)> = (0..10)
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-            let rr = if i % 2 == 0 { r } else { r * 0.45 };
-            (x + a.cos() * rr, y + a.sin() * rr)
-        })
-        .collect();
-    let draw = |c: Color, shrink: f32| {
-        for i in 0..10 {
-            let p = pts[i];
-            let q = pts[(i + 1) % 10];
-            let s = |pt: (f32, f32)| (x + (pt.0 - x) * shrink, y + (pt.1 - y) * shrink);
-            gfx::tri((x, y), s(p), s(q), c);
-        }
-    };
-    draw(mix(off, INK, 0.3), 1.12);
-    draw(off, 1.0);
+    gfx::star_shape(x, y, r * 1.12, mix(off, INK, 0.3));
+    gfx::star_shape(x, y, r, off);
     if fill > 0.0 {
-        draw(mix(off, on, fill.clamp(0.0, 1.0)), 1.0 * fill.clamp(0.0, 1.0).sqrt());
+        let k = fill.clamp(0.0, 1.0);
+        gfx::star_shape(x, y, r * k.sqrt(), mix(off, on, k));
     }
 }
 
@@ -124,12 +110,6 @@ pub fn mark(x: f32, y: f32, r: f32, ok: Option<bool>) {
 /// A soft gradient with drifting dots, behind menus.
 pub fn dotted_backdrop(top: Color, bottom: Color, t: f32) {
     gfx::grad_v(0.0, 0.0, gfx::W, gfx::H, top, bottom);
-    let off = (t * 8.0).rem_euclid(32.0);
-    for row in -1..17 {
-        for col in -1..22 {
-            let x = col as f32 * 32.0 + off + if row % 2 == 0 { 0.0 } else { 16.0 };
-            let y = row as f32 * 32.0 + off;
-            gfx::circle(x, y, 2.2, fade(CREAM, 0.1));
-        }
-    }
+    let off = (t * 8.0).rem_euclid(64.0);
+    gfx::dot_grid(0.0, 0.0, gfx::W, gfx::H, off, fade(CREAM, 0.1));
 }

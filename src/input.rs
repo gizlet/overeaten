@@ -64,6 +64,15 @@ pub struct Controls {
     stick: (f32, f32),
     /// The controllers' A and B are swapped (Gizlet OS's setting): labels follow.
     swap_ab: bool,
+    /// On Gizlet OS, gate `gizlet-device-input`'s 2-second `/dev/input` rescan on
+    /// directory `mtime` so ignored nodes (vibrator, headphones) are not reopened
+    /// every 2 s for a 35–50 ms hitch.
+    #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+    evdev_mtime: Option<std::time::SystemTime>,
+    #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+    evdev_checked: f64,
+    #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+    evdev_scan_time: f64,
 }
 
 impl Controls {
@@ -85,11 +94,33 @@ impl Controls {
             repeat: [false; 4],
             stick: (0.0, 0.0),
             swap_ab,
+            #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+            evdev_mtime: None,
+            #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+            evdev_checked: -10.0,
+            #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+            evdev_scan_time: 0.0,
         }
     }
 
     pub fn poll(&mut self, dt: f32, time: f64) {
-        let frame = self.input.read(time, false);
+        #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
+        let read_time = {
+            if time - self.evdev_checked >= 2.0 {
+                self.evdev_checked = time;
+                let mtime = std::fs::metadata("/dev/input").and_then(|m| m.modified()).ok();
+                if self.evdev_mtime.is_none() {
+                    self.evdev_mtime = mtime;
+                } else if mtime != self.evdev_mtime {
+                    self.evdev_mtime = mtime;
+                    self.evdev_scan_time += 3.0;
+                }
+            }
+            self.evdev_scan_time
+        };
+        #[cfg(not(all(target_os = "linux", feature = "gizlet-os")))]
+        let read_time = time;
+        let frame = self.input.read(read_time, false);
         self.update(&frame, dt);
     }
 

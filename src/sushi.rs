@@ -24,16 +24,85 @@ const fn shade(r: u8, g: u8, b: u8) -> Color {
     Color { r, g, b, a: 255 }
 }
 
-/// Every piece, by the model name its dish uses.
+/// Every piece, by the model name its dish uses (full detail, for close-up card portraits).
 pub fn models() -> Vec<(&'static str, Builder)> {
+    models_lod(false)
+}
+
+/// Lighter meshes (~170–320 tris each) for belt plates and shelf props seen across the room.
+pub fn belt_models() -> Vec<(&'static str, Builder)> {
+    models_lod(true)
+}
+
+/// Turned rotational mesh from `(r, y)` profile rings (ordered from outer bottom up & into the
+/// center) with a flat center cap, matching `restaurant.png`'s white ceramic patch `(0.55, 0.14)`.
+fn lathe(sides: usize, rings: &[(f32, f32, V3)], center_y: f32) -> Builder {
+    let mut b = Builder::default();
+    let uv = (0.55, 0.14);
+    let sc: Vec<(f32, f32)> = (0..=sides).map(|i| (i as f32 / sides as f32 * TAU).sin_cos()).collect();
+    for pair in rings.windows(2) {
+        let (r0, y0, n0_rz) = pair[0];
+        let (r1, y1, n1_rz) = pair[1];
+        for i in 0..sides {
+            let (s0, c0) = sc[i];
+            let (s1, c1) = sc[i + 1];
+            let n_at = |s: f32, c: f32, nr: V3| v3(s * nr.x, nr.y, c * nr.x).norm();
+            let v0 = b.vert(v3(s0 * r0, y0, c0 * r0), n_at(s0, c0, n0_rz), uv, WHITE);
+            let v1 = b.vert(v3(s1 * r0, y0, c1 * r0), n_at(s1, c1, n0_rz), uv, WHITE);
+            let v2 = b.vert(v3(s1 * r1, y1, c1 * r1), n_at(s1, c1, n1_rz), uv, WHITE);
+            let v3i = b.vert(v3(s0 * r1, y1, c0 * r1), n_at(s0, c0, n1_rz), uv, WHITE);
+            b.idx.extend([v0, v1, v2, v0, v2, v3i]);
+        }
+    }
+    let &(ri, yi, _) = rings.last().unwrap();
+    let up = v3(0.0, 1.0, 0.0);
+    let ctr = b.vert(v3(0.0, center_y, 0.0), up, uv, WHITE);
+    for i in 0..sides {
+        let (s0, c0) = sc[i];
+        let (s1, c1) = sc[i + 1];
+        let a = b.vert(v3(s0 * ri, yi, c0 * ri), up, uv, WHITE);
+        let c = b.vert(v3(s1 * ri, yi, c1 * ri), up, uv, WHITE);
+        b.idx.extend([ctr, a, c]);
+    }
+    b
+}
+
+/// Low-poly belt plate (~60 tris vs 160 in `props.mesh`), exact bounds `r=0.475, h=0.10`.
+pub fn plate_lod() -> Builder {
+    lathe(
+        12,
+        &[
+            (0.433, 0.0, v3(0.92, -0.38, 0.0)),
+            (0.475, 0.10, v3(0.35, 0.94, 0.0)),
+            (0.306, 0.03, v3(-0.2, 0.98, 0.0)),
+        ],
+        0.03,
+    )
+}
+
+/// Low-poly counter-rim tea bowl (~56 tris vs 256 in `props.mesh`), exact bounds `r=0.375, h=0.30`.
+pub fn bowl_lod() -> Builder {
+    lathe(
+        8,
+        &[
+            (0.22, 0.0, v3(0.85, -0.52, 0.0)),
+            (0.375, 0.28, v3(0.95, 0.30, 0.0)),
+            (0.32, 0.30, v3(0.0, 1.0, 0.0)),
+            (0.18, 0.05, v3(-0.85, 0.52, 0.0)),
+        ],
+        0.05,
+    )
+}
+
+fn models_lod(low: bool) -> Vec<(&'static str, Builder)> {
     vec![
-        ("salmon_nigiri", nigiri(Skin::Salmon, 0.4, 0.11)),
-        ("maguro_nigiri", nigiri(Skin::Tuna, 1.9, 0.09)),
-        ("octopus_nigiri", octopus()),
-        ("ebi_nigiri", prawn()),
-        ("tamago_nigiri", tamago()),
-        ("uni_gunkan", gunkan()),
-        ("salmon_sashimi", sashimi()),
+        ("salmon_nigiri", nigiri(Skin::Salmon, 0.4, 0.11, low)),
+        ("maguro_nigiri", nigiri(Skin::Tuna, 1.9, 0.09, low)),
+        ("octopus_nigiri", octopus(low)),
+        ("ebi_nigiri", prawn(low)),
+        ("tamago_nigiri", tamago(low)),
+        ("uni_gunkan", gunkan(low)),
+        ("salmon_sashimi", sashimi(low)),
     ]
 }
 
@@ -43,10 +112,10 @@ pub fn models() -> Vec<(&'static str, Builder)> {
 const RICE: (f32, f32, f32) = (0.3, 0.5, 0.19);
 
 /// Salmon or tuna: a slice cut on the slant, draped over the rice.
-fn nigiri(skin: Skin, seed: f32, droop: f32) -> Builder {
+fn nigiri(skin: Skin, seed: f32, droop: f32, low: bool) -> Builder {
     let mut b = Builder::default();
     let (w, l, h) = RICE;
-    rice(&mut b, w, l, h, seed);
+    rice(&mut b, w, l, h, seed, low);
     let (hw, hl, slant) = (0.165, 0.32, 0.3);
     let reach = hl + slant * hw;
     slab(
@@ -58,6 +127,8 @@ fn nigiri(skin: Skin, seed: f32, droop: f32) -> Builder {
             },
             mid: &|x, z| h + 0.012 - droop * (z / hl).abs().powf(2.2) - 0.06 * (x / hw).powi(2),
             thick: (0.03, 0.012),
+            rings: if low { (2, 1) } else { (6, 3) },
+            sides: if low { 8 } else { 28 },
             paint: &|p| skin.uv(0.5 + p.x / (2.0 * hw), 0.5 + p.z / (2.0 * reach)),
             ..Slab::default()
         },
@@ -67,10 +138,10 @@ fn nigiri(skin: Skin, seed: f32, droop: f32) -> Builder {
 
 /// Octopus: a rippled slice, cream inside and maroon skin down both edges,
 /// with suckers along them.
-fn octopus() -> Builder {
+fn octopus(low: bool) -> Builder {
     let mut b = Builder::default();
     let (w, l, h) = RICE;
-    rice(&mut b, w, l, h, 2.7);
+    rice(&mut b, w, l, h, 2.7, low);
     let (hw, hl) = (0.17, 0.33);
     let wave = |z: f32| 1.0 + 0.08 * (z / hl * 14.0).sin();
     let mid = move |x: f32, z: f32| {
@@ -86,17 +157,21 @@ fn octopus() -> Builder {
             },
             mid: &mid,
             thick: (top, 0.014),
+            rings: if low { (2, 1) } else { (6, 3) },
+            sides: if low { 8 } else { 28 },
             paint: &|p| Skin::Octopus.uv(0.5 + p.x / (2.0 * hw), 0.5 + p.z / (2.0 * hl)),
             ..Slab::default()
         },
     );
-    for k in 0..8 {
-        let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-        let z = -0.2 + 0.4 * k as f32 / 7.0;
-        let x = side * hw * wave(z) * 0.74;
-        let r = ((x.abs() / (hw * wave(z))).powf(2.8) + (z / hl).abs().powf(2.8)).powf(1.0 / 2.8);
-        let y = mid(x, z) + top * (1.0 - r.powi(4)).max(0.0).sqrt() - 0.004;
-        sucker(&mut b, v3(x, y, z), 0.028 - 0.004 * (z / 0.2).abs());
+    if !low {
+        for k in 0..8 {
+            let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let z = -0.2 + 0.4 * k as f32 / 7.0;
+            let x = side * hw * wave(z) * 0.74;
+            let r = ((x.abs() / (hw * wave(z))).powf(2.8) + (z / hl).abs().powf(2.8)).powf(1.0 / 2.8);
+            let y = mid(x, z) + top * (1.0 - r.powi(4)).max(0.0).sqrt() - 0.004;
+            sucker(&mut b, v3(x, y, z), 0.028 - 0.004 * (z / 0.2).abs());
+        }
     }
     b
 }
@@ -115,10 +190,10 @@ fn sucker(b: &mut Builder, at: V3, size: f32) {
 
 /// Prawn: a butterflied body striped red, narrowing to a fanned tail that
 /// lifts off the rice.
-fn prawn() -> Builder {
+fn prawn(low: bool) -> Builder {
     let mut b = Builder::default();
     let (w, l, h) = RICE;
-    rice(&mut b, w, l, h, 4.1);
+    rice(&mut b, w, l, h, 4.1, low);
     let (hw, z0, z1) = (0.17, -0.32, 0.2);
     let (zc, hl) = ((z0 + z1) / 2.0, (z1 - z0) / 2.0);
     let width = move |z: f32| hw * (1.0 - 0.45 * ((z - z0) / (z1 - z0)).clamp(0.0, 1.0));
@@ -136,6 +211,8 @@ fn prawn() -> Builder {
             },
             mid: &mid,
             thick: (0.026, 0.012),
+            rings: if low { (2, 1) } else { (6, 3) },
+            sides: if low { 8 } else { 28 },
             paint: &|p| Skin::Prawn.uv(0.5 + p.x / (2.0 * hw), (p.z - z0) / (z1 - z0)),
             ..Slab::default()
         },
@@ -154,8 +231,8 @@ fn prawn() -> Builder {
             centre: (0.0, tz),
             mid: &|_, z| base + 0.07 * ((z - tz + tl) / (2.0 * tl)).clamp(0.0, 1.2),
             thick: (0.01, 0.008),
-            rings: (4, 2),
-            sides: 20,
+            rings: if low { (1, 1) } else { (4, 2) },
+            sides: if low { 8 } else { 20 },
             paint: &|p| Skin::Tail.uv(0.5 + p.x / 0.22, (p.z - tz + tl) / (2.0 * tl)),
             ..Slab::default()
         },
@@ -164,10 +241,10 @@ fn prawn() -> Builder {
 }
 
 /// Tamago: a block of layered omelette held on by a band of nori.
-fn tamago() -> Builder {
+fn tamago(low: bool) -> Builder {
     let mut b = Builder::default();
     let (w, l, h) = RICE;
-    rice(&mut b, w, l, h, 5.3);
+    rice(&mut b, w, l, h, 5.3, low);
     let (hw, hl) = (0.16, 0.31);
     let (top, under) = (0.06, 0.05);
     let mid = move |_: f32, z: f32| h + 0.035 - 0.03 * (z / hl).powi(2);
@@ -181,7 +258,8 @@ fn tamago() -> Builder {
             mid: &mid,
             thick: (top, under),
             round: (10.0, 0.22),
-            rings: (7, 3),
+            rings: if low { (2, 1) } else { (7, 3) },
+            sides: if low { 8 } else { 28 },
             paint: &|p| {
                 let low = mid(p.x, p.z) - under;
                 Skin::Tamago.uv(0.5 + p.z / (2.0 * hl), 1.0 - (p.y - low) / (top + under))
@@ -189,17 +267,17 @@ fn tamago() -> Builder {
             ..Slab::default()
         },
     );
-    band(&mut b, hw + 0.012, mid(0.0, 0.0) + top + 0.006, 0.045);
+    band(&mut b, hw + 0.012, mid(0.0, 0.0) + top + 0.006, 0.045, low);
     b
 }
 
 /// A band of nori `half` wide each side of z = 0, round a piece `hw` wide
 /// whose top is at `top`, down to near the plate on both sides.
-fn band(b: &mut Builder, hw: f32, top: f32, half: f32) {
+fn band(b: &mut Builder, hw: f32, top: f32, half: f32, low: bool) {
     // The ends, at angles -0.12π and 1.12π, come down to `low`.
-    let low = 0.04;
+    let low_y = 0.04;
     let dip = (0.12 * PI).sin().powf(0.22);
-    let yh = (top - low) / (1.0 + dip);
+    let yh = (top - low_y) / (1.0 + dip);
     let yc = top - yh;
     let at = move |u: f32, v: f32| {
         let a = PI * (-0.12 + 1.24 * u);
@@ -208,13 +286,13 @@ fn band(b: &mut Builder, hw: f32, top: f32, half: f32) {
         let y = yc + yh * s.signum() * s.abs().powf(0.22);
         v3(x, y, -half + 2.0 * half * v)
     };
-    surface(b, (22, 1), WHITE, &at, &|p| v3(p.x, p.y - yc, 0.0), &|u, v, _| {
+    surface(b, (if low { 8 } else { 22 }, 1), WHITE, &at, &|p| v3(p.x, p.y - yc, 0.0), &|u, v, _| {
         Skin::Nori.uv(1.0 - (2.0 * u - 1.0).abs(), v)
     });
 }
 
 /// Uni gunkan: rice in a boat of nori, heaped with lobes of uni.
-fn gunkan() -> Builder {
+fn gunkan(low: bool) -> Builder {
     let mut b = Builder::default();
     let (hw, hl, h) = (0.17, 0.235, 0.19);
     let ring = move |a: f32, grow: f32, y: f32| {
@@ -223,8 +301,9 @@ fn gunkan() -> Builder {
         v3(x * (hw + grow) * flare, y, z * (hl + grow) * flare)
     };
     let nori = |u: f32, v: f32| Skin::Nori.uv(1.0 - (2.0 * u - 1.0).abs(), v);
-    let side = 32;
-    surface(&mut b, (side, 2), WHITE, &|u, v| ring(u * TAU, 0.0, v * h), &|p| v3(p.x, 0.0, p.z), &|u, v, _| nori(u, v));
+    let side = if low { 10 } else { 32 };
+    let v_outer = if low { 1 } else { 2 };
+    surface(&mut b, (side, v_outer), WHITE, &|u, v| ring(u * TAU, 0.0, v * h), &|p| v3(p.x, 0.0, p.z), &|u, v, _| nori(u, v));
     let inner = 0.006;
     surface(
         &mut b,
@@ -240,7 +319,7 @@ fn gunkan() -> Builder {
     let rice_top = 0.12;
     surface(
         &mut b,
-        (side, 2),
+        (side, v_outer),
         WHITE,
         &|u, v| {
             let p = ring(u * TAU, -inner, rice_top);
@@ -254,13 +333,13 @@ fn gunkan() -> Builder {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
         let centre = v3(0.012 * sign, 0.175 + 0.03 * (1.0 - (z / 0.2).powi(2)), z);
         let place = M4::yaw(0.22 * sign + 0.1 * k as f32).then(&M4::translate(centre));
-        lobe(&mut b, &place, (0.135 - 0.01 * (k as f32 - 2.0).abs(), 0.06, 0.066), k as f32);
+        lobe(&mut b, &place, (0.135 - 0.01 * (k as f32 - 2.0).abs(), 0.06, 0.066), k as f32, low);
     }
     b
 }
 
 /// A lobe of uni: a lumpy, bent ellipsoid `size` = (long, high, wide).
-fn lobe(b: &mut Builder, place: &M4, (a, c, w): (f32, f32, f32), seed: f32) {
+fn lobe(b: &mut Builder, place: &M4, (a, c, w): (f32, f32, f32), seed: f32, low: bool) {
     let at = move |u: f32, v: f32| {
         let (t, p) = (u * PI, v * TAU);
         let lump = 1.0 + 0.08 * t.sin() * (4.0 * t + seed).sin() * (3.0 * p + seed * 1.7).sin();
@@ -268,12 +347,13 @@ fn lobe(b: &mut Builder, place: &M4, (a, c, w): (f32, f32, f32), seed: f32) {
         place.point(local)
     };
     let centre = place.point(v3(0.0, 0.0, 0.0));
-    surface(b, (8, 8), WHITE, &at, &|p| p - centre, &|u, v, _| Skin::Uni.uv(u, 1.0 - (2.0 * v - 1.0).abs()));
+    let segs = if low { (5, 4) } else { (8, 8) };
+    surface(b, segs, WHITE, &at, &|p| p - centre, &|u, v, _| Skin::Uni.uv(u, 1.0 - (2.0 * v - 1.0).abs()));
 }
 
 /// Golden sashimi: three thick slices of salmon leaning on each other on a
 /// shiso leaf, with a heap of daikon and a dab of wasabi.
-fn sashimi() -> Builder {
+fn sashimi(low: bool) -> Builder {
     let mut b = Builder::default();
     let (lw, front, back) = (0.19, 0.22, 0.31);
     slab(
@@ -290,13 +370,13 @@ fn sashimi() -> Builder {
             mid: &|x, z| 0.01 + 0.04 * (x / lw).powi(2) + 0.015 * (z / back),
             thick: (0.004, 0.004),
             round: (2.0, 0.5),
-            rings: (4, 2),
-            sides: 28,
+            rings: if low { (2, 1) } else { (4, 2) },
+            sides: if low { 12 } else { 28 },
             paint: &|p| Skin::Shiso.uv(0.5 + p.x / (2.0 * lw), 0.5 + (p.z - 0.02) / (front + back)),
             ..Slab::default()
         },
     );
-    mound(&mut b, v3(-0.1, 0.02, 0.17), (0.075, 0.065, 0.07), Skin::Daikon, 0.8);
+    mound(&mut b, v3(-0.1, 0.02, 0.17), (0.075, 0.065, 0.07), Skin::Daikon, 0.8, low);
     for k in 0..3 {
         let place = M4::roll(-0.5).then(&M4::yaw(0.07 * (k as f32 - 1.0))).then(&M4::translate(v3(
             -0.1 + 0.095 * k as f32,
@@ -313,20 +393,20 @@ fn sashimi() -> Builder {
                 mid: &|_, _| 0.0,
                 thick: (0.032, 0.032),
                 round: (6.0, 0.32),
-                rings: (5, 4),
-                sides: 24,
+                rings: if low { (2, 1) } else { (5, 4) },
+                sides: if low { 10 } else { 24 },
                 paint: &|p| Skin::Salmon.uv(0.5 + p.x / 0.17 * 0.8, 0.5 + p.z / 0.4 * 0.8 + 0.06 * k as f32),
                 place,
                 ..Slab::default()
             },
         );
     }
-    mound(&mut b, v3(0.15, 0.025, -0.15), (0.045, 0.05, 0.04), Skin::Wasabi, 2.2);
+    mound(&mut b, v3(0.15, 0.025, -0.15), (0.045, 0.05, 0.04), Skin::Wasabi, 2.2, low);
     b
 }
 
 /// A small heap (wasabi, daikon) `size` = (wide, high, long), resting on `at`.
-fn mound(b: &mut Builder, at: V3, (w, h, l): (f32, f32, f32), skin: Skin, seed: f32) {
+fn mound(b: &mut Builder, at: V3, (w, h, l): (f32, f32, f32), skin: Skin, seed: f32, low: bool) {
     let place = move |u: f32, v: f32| {
         let a = u * TAU;
         let r = 1.0 - (1.0 - v).powi(2);
@@ -334,7 +414,8 @@ fn mound(b: &mut Builder, at: V3, (w, h, l): (f32, f32, f32), skin: Skin, seed: 
         let y = h * (1.0 - r * r).max(0.0).powf(0.6) * twist;
         at + v3(a.cos() * r * w, y, a.sin() * r * l)
     };
-    surface(b, (16, 3), WHITE, &place, &|p| p - at + v3(0.0, 0.02, 0.0), &|_, _, p| {
+    let segs = if low { (8, 2) } else { (16, 3) };
+    surface(b, segs, WHITE, &place, &|p| p - at + v3(0.0, 0.02, 0.0), &|_, _, p| {
         skin.uv(0.5 + (p.x - at.x) / (2.0 * w), 0.5 + (p.z - at.z) / (2.0 * l))
     });
 }
@@ -356,7 +437,7 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 
 /// A loaf of rice `w` wide, `l` long and `h` high, pressed by hand: a
 /// rounded oblong, a little uneven. Its bottom is left open on the plate.
-fn rice(b: &mut Builder, w: f32, l: f32, h: f32, seed: f32) {
+fn rice(b: &mut Builder, w: f32, l: f32, h: f32, seed: f32, low: bool) {
     let lump = move |a: f32| {
         0.5 * (3.0 * a + seed).sin() + 0.3 * (5.0 * a + 2.0 * seed).sin() + 0.2 * (8.0 * a + 3.0 * seed).sin()
     };
@@ -370,7 +451,8 @@ fn rice(b: &mut Builder, w: f32, l: f32, h: f32, seed: f32) {
         v3(x * w / 2.0 * k, y, z * l / 2.0 * k)
     };
     let round = (w + l) / 4.0;
-    surface(b, (28, 6), WHITE, &at, &|p| v3(p.x, p.y + 0.05, p.z), &|u, v, p| {
+    let segs = if low { (8, 2) } else { (28, 6) };
+    surface(b, segs, WHITE, &at, &|p| v3(p.x, p.y + 0.05, p.z), &|u, v, p| {
         Skin::Rice.uv(u, (p.y + (1.0 - radius(v)) * round) / (h + round))
     });
 }
@@ -819,15 +901,33 @@ mod tests {
     fn round_shapes_are_lit_from_outside() {
         let centre = v3(0.0, 0.2, 0.0);
         let mut lobes = Builder::default();
-        lobe(&mut lobes, &M4::translate(centre), (0.13, 0.06, 0.066), 1.0);
+        lobe(&mut lobes, &M4::translate(centre), (0.13, 0.06, 0.066), 1.0, false);
         let mut loaf = Builder::default();
-        rice(&mut loaf, 0.3, 0.5, 0.19, 1.0);
+        rice(&mut loaf, 0.3, 0.5, 0.19, 1.0, false);
         for (name, b, from) in [("lobe", &lobes, centre), ("rice", &loaf, v3(0.0, -0.05, 0.0))] {
             for (p, n) in b.pos.chunks(3).zip(b.nrm.chunks(3)) {
                 let d = v3(p[0], p[1], p[2]) - from;
                 assert!(d.dot(v3(n[0], n[1], n[2])) > 0.0, "the {name} has a normal facing in at {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn belt_lod_pieces_stay_under_420_tris_and_face_out() {
+        let mut all = belt_models();
+        all.push(("plate#lod", plate_lod()));
+        all.push(("bowl_small#lod", bowl_lod()));
+        for (name, b) in all {
+            assert!(b.tris() <= 420, "{name} belt LOD has {} triangles", b.tris());
+            let p = |i: u16| v3(b.pos[i as usize * 3], b.pos[i as usize * 3 + 1], b.pos[i as usize * 3 + 2]);
+            let n = |i: u16| v3(b.nrm[i as usize * 3], b.nrm[i as usize * 3 + 1], b.nrm[i as usize * 3 + 2]);
+            for t in b.idx.chunks(3) {
+                let f = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+                assert!(f.dot(n(t[0]) + n(t[1]) + n(t[2])) >= 0.0, "{name} belt LOD has a triangle facing in");
+            }
+        }
+        assert!(plate_lod().tris() <= 64);
+        assert!(bowl_lod().tris() <= 64);
     }
 
     #[test]

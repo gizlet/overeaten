@@ -111,7 +111,7 @@ fn main() {
     if capture.is_some() || skin_bench {
         flags |= F::FLAG_WINDOW_HIDDEN as u32;
     }
-    unsafe {
+    let batch = unsafe {
         ffi::SetTraceLogLevel(if KMS { ffi::TraceLogLevel::LOG_INFO } else { ffi::TraceLogLevel::LOG_ERROR } as i32);
         ffi::SetConfigFlags(flags);
         // Open small, then grow to fit the screen: macOS refuses a window
@@ -137,15 +137,16 @@ fn main() {
         // rewriting a buffer the frame still uses stalls the CPU. Many
         // buffers in rotation keep each flush on a fresh one (gizlet/little-prince).
         let buffers = env_num("OVEREATEN_BATCH").unwrap_or(48).max(1);
-        let batch = Box::leak(Box::new(ffi::rlLoadRenderBatch(buffers, 1024)));
-        ffi::rlSetRenderBatchActive(batch);
-        prof::set_batch(batch);
+        let mut batch = Box::new(ffi::rlLoadRenderBatch(buffers, 1024));
+        ffi::rlSetRenderBatchActive(batch.as_mut());
+        prof::set_batch(batch.as_mut());
         ffi::SetExitKey(0);
         ffi::SetTargetFPS(60);
         if !KMS && !cfg!(target_os = "emscripten") {
             ffi::SetWindowMinSize(320, 240);
         }
-    }
+        batch
+    };
     // Sound is a bonus: a device without audio still plays.
     let audio = capture.is_none() && !skin_bench
         && std::env::var("OVEREATEN_MUTE").map_or(true, |v| v != "1")
@@ -173,7 +174,12 @@ fn main() {
         let mut figures: Vec<_> = app.heroes.iter_mut().chain(app.chef.iter_mut()).collect();
         hero::bench(&mut figures, env_num::<usize>("OVEREATEN_BENCH_FRAMES").unwrap_or(600).max(1));
         drop(app);
-        unsafe { ffi::CloseWindow() };
+        unsafe {
+            prof::set_batch(std::ptr::null_mut());
+            ffi::rlSetRenderBatchActive(std::ptr::null_mut());
+            ffi::rlUnloadRenderBatch(*batch);
+            ffi::CloseWindow();
+        }
         return;
     }
     app.autopilot = std::env::var("OVEREATEN_AUTOPILOT").is_ok_and(|v| v == "1");
@@ -186,16 +192,23 @@ fn main() {
     let replay = false;
     app.autopilot |= replay;
     let mut frames_left = capture.as_ref().map(|_| setup_capture(&mut app, &controls));
-    // Straight into a room, for measuring on the device.
-    if let (None, Some(l)) = (&capture, env_num::<usize>("OVEREATEN_PLAY")) {
-        app.level_sel = l.clamp(1, rules::LEVELS.len()) - 1;
-        app.level_pos = app.level_sel as f32;
-        if let Some(h) = env_num::<usize>("OVEREATEN_HERO") {
-            app.hero_sel = h.clamp(1, rules::HEROES.len()) - 1;
+    // Straight into a room or named screen, for measuring on the device.
+    if capture.is_none() {
+        if let Some(l) = env_num::<usize>("OVEREATEN_PLAY") {
+            app.level_sel = l.clamp(1, rules::LEVELS.len()) - 1;
+            app.level_pos = app.level_sel as f32;
+            if let Some(h) = env_num::<usize>("OVEREATEN_HERO") {
+                app.hero_sel = h.clamp(1, rules::HEROES.len()) - 1;
+            }
+            app.start_meal();
+        } else if std::env::var_os("OVEREATEN_SCENE").is_some() {
+            setup_capture(&mut app, &controls);
         }
-        app.start_meal();
     }
     let quit_after: Option<f64> = env_num("OVEREATEN_SECONDS");
+    // Pre-bake static HUD and card-back atlases once before timing starts so frame 1 has no spike.
+    let _ = gfx::begin_frame();
+    screens::prepare_sprites();
     prof::enable_from_env();
 
     let start = unsafe { ffi::GetTime() };
@@ -244,19 +257,31 @@ fn main() {
         }
         prof::mark("update");
         let view = gfx::begin_frame();
+        screens::prepare_sprites();
+        screens::prepare_hud_numbers(&app);
+        // On Gizlet OS, finish the 448×336 3D offscreen pass before BeginDrawing()
+        // so Panfrost runs one clean main-framebuffer pass instead of splitting it.
+        let handheld_3d = !prof::skip("3d") && screens::render_handheld_3d(&app);
+        if handheld_3d {
+            prof::mark("3d");
+        }
         let shake = app.fx_offset();
         unsafe {
             ffi::BeginDrawing();
             ffi::ClearBackground(screens::clear_color(&app));
-            ffi::BeginMode2D(gfx::camera(view, (0.0, 0.0)));
         }
-        screens::backdrop(&app);
-        unsafe { ffi::EndMode2D() };
+        if screens::has_backdrop(&app) {
+            unsafe { ffi::BeginMode2D(gfx::camera(view, (0.0, 0.0))) };
+            screens::backdrop(&app);
+            unsafe { ffi::EndMode2D() };
+        }
         prof::mark("backdrop");
         if !prof::skip("3d") {
-            screens::draw3d(&app, view);
+            screens::draw3d(&app, view, handheld_3d);
         }
-        prof::mark("3d");
+        if !handheld_3d {
+            prof::mark("3d");
+        }
         unsafe { ffi::BeginMode2D(gfx::camera(view, shake)) };
         screens::draw(&app);
         unsafe { ffi::EndMode2D() };
@@ -289,7 +314,12 @@ fn main() {
     drop(app);
     screens::unload_view_target();
     gfx::unload();
-    unsafe { ffi::CloseWindow() };
+    unsafe {
+        prof::set_batch(std::ptr::null_mut());
+        ffi::rlSetRenderBatchActive(std::ptr::null_mut());
+        ffi::rlUnloadRenderBatch(*batch);
+        ffi::CloseWindow();
+    }
 }
 
 /// Puts the app in the scene a capture asks for. Returns the frames to draw first.

@@ -12,51 +12,498 @@ use crate::rules::*;
 use crate::tasks::{Goal, Kind, State, Tally};
 use crate::text as tx;
 use crate::ui::{self, pal::*};
-use raylib_sys::{self as ffi, Color, Mesh, Rectangle, RenderTexture2D};
-use std::cell::{Cell, OnceCell};
+use raylib_sys::{self as ffi, Color, Mesh, Rectangle, RenderTexture2D, Texture2D};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::f32::consts::PI;
+
+const VIEW_W: i32 = 448;
+const VIEW_H: i32 = 336;
+
+// Pre-baked 2× straight-alpha HUD sprite atlas (512×512): clock, coin, disc base, disc light,
+// stop stripes, and static level-stop number / GO stickers.
+const HUD_SCALE: f32 = 2.0;
+const HUD_ATLAS_W: i32 = 512;
+const HUD_ATLAS_H: i32 = 512;
+// Logical rects (src_x_px, src_y_px, logical_w, logical_h, origin_x, origin_y).
+const SPR_CLOCK: (f32, f32, f32, f32, f32, f32) = (0.0, 0.0, 84.0, 100.0, 42.0, 54.0);
+const SPR_COIN: (f32, f32, f32, f32, f32, f32) = (176.0, 0.0, 68.0, 80.0, 34.0, 34.0);
+const SPR_DISC_BASE: (f32, f32, f32, f32, f32, f32) = (320.0, 0.0, 72.0, 80.0, 36.0, 36.0);
+const SPR_DISC_LIGHT: (f32, f32, f32, f32, f32, f32) = (320.0, 168.0, 72.0, 72.0, 36.0, 36.0);
+const SPR_STOP_RIM: (f32, f32, f32, f32, f32, f32) = (176.0, 168.0, 56.0, 56.0, 28.0, 28.0);
+const SPR_GO: (f32, f32, f32, f32, f32, f32) = (0.0, 420.0, 64.0, 40.0, 32.0, 20.0);
+
+fn spr_stop_num(i: usize) -> (f32, f32, f32, f32, f32, f32) {
+    (i as f32 * 64.0, 320.0, 32.0, 48.0, 16.0, 24.0)
+}
+
+// Pre-baked 2× straight-alpha Title atlas (1024×384) keyed by Lang:
+// Row 0 (y=0..216): 5 CJK char slots (200×216 each) OR full English outlined logo (1024×216).
+// Row 1 (y=216..300): subtitle ("OVEREATEN" / "自助大胃王", 512×84).
+// Row 2 (y=300..384): tagline (1024×84).
+const TITLE_SCALE: f32 = 2.0;
+const TITLE_ATLAS_W: i32 = 1024;
+const TITLE_ATLAS_H: i32 = 384;
+const TITLE_LOGO_SIZE: f32 = 78.0;
+
+// 4-slot 2× premultiplied HUD bold-number cache (belly, tasks, money, clock).
+// Eliminates 56 DrawTextEx calls (~840 verts + heavy glyph overdraw) every frame during dining.
+const NUM_SCALE: f32 = 2.0;
+const NUM_SLOT_W: i32 = 200;
+const NUM_SLOT_H: i32 = 128;
+
+#[derive(Clone, PartialEq, Eq, Default)]
+struct NumKey {
+    text: String,
+    size_q: i32,
+    rgba: [u8; 4],
+}
+
+struct NumCache {
+    rt: Option<RenderTexture2D>,
+    keys: [NumKey; 4],
+}
+
+impl Default for NumCache {
+    fn default() -> Self {
+        NumCache { rt: None, keys: Default::default() }
+    }
+}
 
 thread_local! {
     static STAGE: OnceCell<Mesh> = const { OnceCell::new() };
     static VIEW_TARGET: Cell<Option<RenderTexture2D>> = const { Cell::new(None) };
+    static VIEW_PAUSED_READY: Cell<bool> = const { Cell::new(false) };
+    static VIEW_RESULT_READY: Cell<bool> = const { Cell::new(false) };
+    static VIEW_OVERLAY_DONE: Cell<bool> = const { Cell::new(false) };
+    static HUD_ATLAS: Cell<Option<Texture2D>> = const { Cell::new(None) };
+    static TITLE_CACHE: RefCell<Option<(Lang, Texture2D)>> = const { RefCell::new(None) };
+    static NUM_CACHE: RefCell<NumCache> = RefCell::new(NumCache::default());
 }
 
 pub fn unload_view_target() {
     if let Some(target) = VIEW_TARGET.take() {
         unsafe { ffi::UnloadRenderTexture(target) };
     }
+    VIEW_PAUSED_READY.set(false);
+    VIEW_RESULT_READY.set(false);
+    VIEW_OVERLAY_DONE.set(false);
+    if let Some(atlas) = HUD_ATLAS.take() {
+        unsafe { ffi::UnloadTexture(atlas) };
+    }
+    TITLE_CACHE.with(|c| {
+        if let Some((_, tex)) = c.borrow_mut().take() {
+            unsafe { ffi::UnloadTexture(tex) };
+        }
+    });
+    NUM_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(rt) = c.rt.take() {
+            unsafe { ffi::UnloadRenderTexture(rt) };
+        }
+        c.keys = Default::default();
+    });
+    cards::unload_backs();
 }
 
-fn draw_handheld_view(cam: &Camera, dest: Rectangle, clear: Option<Color>, draw: impl FnOnce()) -> bool {
-    const WIDTH: i32 = 480;
-    const HEIGHT: i32 = 360;
+/// Pre-bakes static 2D HUD and card-back sprites once into straight-alpha textures, before
+/// `BeginDrawing()`, so runtime blitting uses normal `BLEND_ALPHA` with zero blend-mode flushes.
+pub fn prepare_sprites() {
+    cards::prepare_backs();
+    HUD_ATLAS.with(|slot| {
+        if slot.get().is_some() {
+            return;
+        }
+        let tex = gfx::bake_straight_alpha(HUD_ATLAS_W, HUD_ATLAS_H, || {
+            let draw_at = |spr: (f32, f32, f32, f32, f32, f32), f: &dyn Fn()| {
+                gfx::transformed(spr.0 + spr.4 * HUD_SCALE, spr.1 + spr.5 * HUD_SCALE, 0.0, HUD_SCALE, HUD_SCALE, f);
+            };
+            draw_at(SPR_CLOCK, &draw_clock_body_raw);
+            draw_at(SPR_COIN, &|| {
+                gfx::circle(1.5, COIN * 0.2 + 5.0, COIN, fade(INK, 0.3));
+                coin_face(COIN);
+            });
+            draw_at(SPR_DISC_BASE, &|| draw_disc_raw(0.0, 0.0));
+            draw_at(SPR_DISC_LIGHT, &|| draw_disc_light_raw(0.0, 0.0));
+            draw_at(SPR_STOP_RIM, &|| {
+                let r = 25.0;
+                for k in 0..12 {
+                    let a0 = k as f32 * 30.0;
+                    gfx::ring(0.0, 0.0, r * 0.72, r, a0, a0 + 15.0, fade(WHITE, 0.55));
+                }
+                gfx::circle(-r * 0.3, -r * 0.35, r * 0.3, fade(WHITE, 0.3));
+            });
+            for i in 0..LEVELS.len().min(8) {
+                let label = format!("{}", i + 1);
+                draw_at(spr_stop_num(i), &|| {
+                    sticker_text(&label, 0.0, -25.0 * 0.62, 25.0 * 1.15, WHITE, Align::Center);
+                });
+            }
+            draw_at(SPR_GO, &|| {
+                sticker_text("GO", 0.0, -11.0, 19.0, WHITE, Align::Center);
+            });
+        });
+        if let Some(t) = tex {
+            slot.set(Some(t));
+        }
+    });
+}
+
+/// Computes the 4 HUD bold-number `(text, size, color)` specs for the current dining frame.
+fn hud_number_specs(app: &App, r: &Round) -> [(String, f32, Color); 4] {
+    let belly_label = format!("{:.0}%", app.shown_fullness);
+
+    let n = 1 + r.goal_state.len();
+    let done = usize::from(r.main_state == State::Done)
+        + r.goal_state.iter().filter(|&&s| s == State::Done).count();
+    let all = done == n;
+    let shine = 0.5 + 0.5 * (app.t * 3.0).sin();
+    let task_color = if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.5) } else { WHITE };
+    let task_label = format!("{done}/{n}");
+
+    let score_label = format!("{:.0}", app.shown_score);
+    let mut score_size = 28.0;
+    let sw = gfx::measure(&score_label, score_size);
+    if sw > COIN * 1.35 {
+        score_size *= COIN * 1.35 / sw;
+    }
+
+    let left = r.time_left();
+    let late = left < 10.0 && left > 0.0;
+    let secs = left.ceil().max(0.0) as i32;
+    let clock_label = format!("{:02}:{:02}", secs / 60, secs % 60);
+    let clock_color = if late { rgb(0xFF6B6B) } else { WHITE };
+
+    [
+        (belly_label, 21.0, WHITE),
+        (task_label, 23.0, task_color),
+        (score_label, score_size, WHITE),
+        (clock_label, 32.0, clock_color),
+    ]
+}
+
+fn prepare_title_cache(app: &App) {
+    let lang = app.lang;
+    TITLE_CACHE.with(|cell| {
+        if cell.borrow().is_some_and(|(l, _)| l == lang) {
+            return;
+        }
+        if let Some((_, old)) = cell.borrow_mut().take() {
+            unsafe { ffi::UnloadTexture(old) };
+        }
+        let tex = gfx::bake_straight_alpha(TITLE_ATLAS_W, TITLE_ATLAS_H, || {
+            let name = app.tr(tx::TITLE);
+            if lang == Lang::Zh {
+                for (i, ch) in name.chars().take(5).enumerate() {
+                    let s = ch.to_string();
+                    let big = i >= 2;
+                    let sz = if big { TITLE_LOGO_SIZE } else { TITLE_LOGO_SIZE * 0.78 };
+                    let dy = if big { 0.0 } else { TITLE_LOGO_SIZE * 0.2 };
+                    let sx = i as f32 * 200.0;
+                    gfx::transformed(sx + 100.0, 16.0, 0.0, TITLE_SCALE, TITLE_SCALE, || {
+                        gfx::text(&s, 4.0, dy + 6.0, sz, fade(rgb(0x7A2416), 0.6), Align::Center);
+                        gfx::text_outlined(&s, 0.0, dy, sz, if big { CREAM } else { MUSTARD }, INK, 4.0, Align::Center);
+                    });
+                }
+            } else {
+                gfx::transformed(512.0, 16.0, 0.0, TITLE_SCALE, TITLE_SCALE, || {
+                    gfx::text_outlined(name, 0.0, 0.0, TITLE_LOGO_SIZE * 0.9, CREAM, INK, 4.0, Align::Center);
+                });
+            }
+            let sub = if lang == Lang::Zh { "OVEREATEN" } else { "自助大胃王" };
+            gfx::transformed(256.0, 216.0 + 12.0, 0.0, TITLE_SCALE, TITLE_SCALE, || {
+                gfx::text_outlined(sub, 0.0, 0.0, 24.0, MUSTARD, INK, 2.5, Align::Center);
+            });
+            gfx::transformed(512.0, 300.0 + 12.0, 0.0, TITLE_SCALE, TITLE_SCALE, || {
+                gfx::text_outlined(app.tr(tx::TAGLINE), 0.0, 0.0, 18.0, CREAM, INK, 2.0, Align::Center);
+            });
+        });
+        if let Some(t) = tex {
+            *cell.borrow_mut() = Some((lang, t));
+        }
+    });
+}
+
+fn blit_title_header(app: &App) -> bool {
+    TITLE_CACHE.with(|cell| {
+        let Some((lang, tex)) = *cell.borrow() else { return false };
+        if lang != app.lang {
+            return false;
+        }
+        let t = app.t;
+        let (cx, y, size) = (320.0, 30.0, TITLE_LOGO_SIZE);
+        if lang == Lang::Zh {
+            let n = app.tr(tx::TITLE).chars().count().min(5);
+            let step = size * 1.02;
+            let x0 = cx - step * (n as f32 - 1.0) / 2.0;
+            for i in 0..n {
+                let k = ((t * 3.2 - i as f32 * 0.5).sin()).max(0.0);
+                let x = x0 + i as f32 * step;
+                let yy = y - k * 10.0;
+                gfx::blit_tex(tex, i as f32 * 200.0, 0.0, 200.0, 216.0, x - 50.0, yy - 8.0, 100.0, 108.0, WHITE);
+            }
+        } else {
+            let name = app.tr(tx::TITLE);
+            gfx::text(name, cx + 4.0, y + 6.0, size * 0.9, fade(rgb(0x7A2416), 0.6), Align::Center);
+            let yy = y - ((t * 3.0).sin().max(0.0)) * 6.0;
+            gfx::blit_tex(tex, 0.0, 0.0, 1024.0, 216.0, cx - 256.0, yy - 8.0, 512.0, 108.0, WHITE);
+        }
+        gfx::blit_tex(tex, 0.0, 216.0, 512.0, 84.0, 320.0 - 128.0, 128.0 - 6.0, 256.0, 42.0, WHITE);
+        gfx::blit_tex(tex, 0.0, 300.0, 1024.0, 84.0, 320.0 - 256.0, 160.0 - 6.0, 512.0, 42.0, WHITE);
+        true
+    })
+}
+
+/// Updates cached text atlases (`TITLE_CACHE` on Title, `NUM_CACHE` on Levels/Dining)
+/// BEFORE `BeginDrawing()` so Panfrost never splits the main framebuffer pass.
+pub fn prepare_hud_numbers(app: &App) {
+    if app.icon || !unsafe { ffi::IsWindowReady() } {
+        return;
+    }
+    if app.screen == Screen::Title {
+        prepare_title_cache(app);
+        return;
+    }
+    if app.screen != Screen::Dining && app.screen != Screen::Levels {
+        return;
+    }
+    NUM_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let rt = match cache.rt {
+            Some(rt) => rt,
+            None => {
+                let rt = unsafe { ffi::LoadRenderTexture(NUM_SLOT_W * 4, NUM_SLOT_H) };
+                if !unsafe { ffi::IsRenderTextureValid(rt) } {
+                    return;
+                }
+                unsafe {
+                    ffi::SetTextureFilter(rt.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+                    ffi::BeginTextureMode(rt);
+                    ffi::ClearBackground(Color { r: 0, g: 0, b: 0, a: 0 });
+                    ffi::EndTextureMode();
+                }
+                cache.rt = Some(rt);
+                rt
+            }
+        };
+        if app.screen == Screen::Levels {
+            let total: u32 = (0..LEVELS.len()).map(|i| app.save.stars_of(i)).sum();
+            let key = NumKey { text: format!("L:{total}"), size_q: 220, rgba: [0x5A, 0x3A, 0x12, 255] };
+            if cache.keys[0] != key {
+                let sw = NUM_SLOT_W as f32;
+                let sh = NUM_SLOT_H as f32;
+                let label = format!("{total}");
+                gfx::bake_premul_slot(rt, 0.0, 0.0, sw, sh, || {
+                    gfx::transformed(sw * 0.5, sh * 0.5, 0.0, NUM_SCALE, NUM_SCALE, || {
+                        sticker_text(&label, 0.0, -14.0, 22.0, rgb(0x5A3A12), Align::Center);
+                    });
+                });
+                cache.keys[0] = key;
+            }
+            return;
+        }
+        let Some(r) = &app.round else { return };
+        let specs = hud_number_specs(app, r);
+        for (i, (text, size, color)) in specs.iter().enumerate() {
+            let key = NumKey {
+                text: text.clone(),
+                size_q: (size * 10.0).round() as i32,
+                rgba: [color.r, color.g, color.b, color.a],
+            };
+            if cache.keys[i] == key {
+                continue;
+            }
+            let sx = (i as i32 * NUM_SLOT_W) as f32;
+            let sw = NUM_SLOT_W as f32;
+            let sh = NUM_SLOT_H as f32;
+            gfx::bake_premul_slot(rt, sx, 0.0, sw, sh, || {
+                gfx::transformed(sx + sw * 0.5, sh * 0.5, 0.0, NUM_SCALE, NUM_SCALE, || {
+                    bold_number(text, 0.0, 0.0, *size, *color);
+                });
+            });
+            cache.keys[i] = key;
+        }
+    });
+}
+
+fn blit_hud_numbers(draws: &[(usize, f32, f32, f32, f32)]) -> bool {
+    NUM_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        let Some(rt) = cache.rt else { return false };
+        let sw = NUM_SLOT_W as f32;
+        let sh = NUM_SLOT_H as f32;
+        let lw = sw / NUM_SCALE;
+        let lh = sh / NUM_SCALE;
+        unsafe { ffi::BeginBlendMode(ffi::BlendMode::BLEND_ALPHA_PREMULTIPLY as i32) };
+        for &(slot, x, y, deg, scale) in draws {
+            let sx = slot as f32 * sw;
+            gfx::transformed(x, y, deg, scale, scale, || {
+                gfx::blit_premul_raw(rt.texture, sx, 0.0, sw, sh, -lw * 0.5, -lh * 0.5, lw, lh, WHITE);
+            });
+        }
+        unsafe { ffi::EndBlendMode() };
+        true
+    })
+}
+
+fn blit_hud(spr: (f32, f32, f32, f32, f32, f32), x: f32, y: f32, scale: f32) -> bool {
+    let Some(tex) = HUD_ATLAS.with(|s| s.get()) else { return false };
+    gfx::blit_tex(
+        tex,
+        spr.0,
+        spr.1,
+        spr.2 * HUD_SCALE,
+        spr.3 * HUD_SCALE,
+        x - spr.4 * scale,
+        y - spr.5 * scale,
+        spr.2 * scale,
+        spr.3 * scale,
+        WHITE,
+    );
+    true
+}
+
+fn ensure_view_target() -> Option<RenderTexture2D> {
     let target = VIEW_TARGET.with(|slot| {
         if let Some(target) = slot.get() {
             return target;
         }
-        let target = unsafe { ffi::LoadRenderTexture(WIDTH, HEIGHT) };
+        let target = unsafe { ffi::LoadRenderTexture(VIEW_W, VIEW_H) };
         unsafe { ffi::SetTextureFilter(target.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32) };
         slot.set(Some(target));
         target
     });
-    if !unsafe { ffi::IsRenderTextureValid(target) } {
+    unsafe { ffi::IsRenderTextureValid(target) }.then_some(target)
+}
+
+/// On Gizlet OS, renders the 448×336 3D pass (plus any smooth fullscreen overlay gradient/scrim)
+/// into `VIEW_TARGET` BEFORE `BeginDrawing()` so Panfrost runs one clean main-framebuffer pass
+/// and blits the result opaquely with zero 1024×768 fullscreen alpha overdraw.
+/// Returns `true` if the offscreen 3D texture is valid and should be blitted in `draw3d`.
+pub fn render_handheld_3d(app: &App) -> bool {
+    if !cfg!(feature = "gizlet-os") || app.icon {
+        VIEW_PAUSED_READY.set(false);
+        VIEW_RESULT_READY.set(false);
+        VIEW_OVERLAY_DONE.set(false);
         return false;
     }
+    let (cam, clear): (Camera, Option<Color>) = match app.screen {
+        Screen::Title | Screen::Levels | Screen::Dining | Screen::Result => {
+            let Some(sc) = &app.scene else {
+                VIEW_PAUSED_READY.set(false);
+                VIEW_RESULT_READY.set(false);
+                VIEW_OVERLAY_DONE.set(false);
+                return false;
+            };
+            if app.round.is_none() {
+                VIEW_PAUSED_READY.set(false);
+                VIEW_RESULT_READY.set(false);
+                VIEW_OVERLAY_DONE.set(false);
+                return false;
+            }
+            (sc.cam, Some(sc.clear))
+        }
+        Screen::Heroes => (hero_cam(), None),
+        Screen::Album => {
+            VIEW_PAUSED_READY.set(false);
+            VIEW_RESULT_READY.set(false);
+            VIEW_OVERLAY_DONE.set(false);
+            return false;
+        }
+    };
+    let Some(target) = ensure_view_target() else {
+        VIEW_OVERLAY_DONE.set(false);
+        return false;
+    };
+    // While paused on Dining or settled on Result, the 3D room is frozen — reuse the target.
+    if app.screen == Screen::Dining && app.paused.is_some() && VIEW_PAUSED_READY.get() {
+        return true;
+    }
+    if app.screen == Screen::Result && VIEW_RESULT_READY.get() && app.screen_t > 0.05 {
+        return true;
+    }
+    let sx = VIEW_W as f32 / gfx::W;
+    let sy = VIEW_H as f32 / gfx::H;
     unsafe {
         ffi::BeginTextureMode(target);
-        ffi::ClearBackground(clear.unwrap_or(Color { r: 0, g: 0, b: 0, a: 0 }));
+        ffi::ClearBackground(clear.unwrap_or(rgb(0x16152A)));
     }
-    begin3d(cam, 0, 0, WIDTH, HEIGHT, HEIGHT);
-    draw();
-    end3d(WIDTH, HEIGHT);
-    unsafe {
-        ffi::EndTextureMode();
-        ffi::BeginBlendMode(ffi::BlendMode::BLEND_ALPHA_PREMULTIPLY as i32);
-        let source = Rectangle { x: 0.0, y: 0.0, width: WIDTH as f32, height: -(HEIGHT as f32) };
-        ffi::DrawTexturePro(target.texture, source, dest, gfx::v(0.0, 0.0), 0.0, WHITE);
-        ffi::EndBlendMode();
+    // On Heroes, draw the 2D gradient + 3 soft glows into the 448×336 target BEFORE 3D
+    // (depth test is disabled so depth stays 1.0), then blit the target OPAQUELY at 1024×768.
+    if app.screen == Screen::Heroes {
+        gfx::transformed(0.0, 0.0, 0.0, sx, sy, || {
+            backdrop_heroes(app);
+        });
     }
+    begin3d(&cam, 0, 0, VIEW_W, VIEW_H, VIEW_H);
+    match app.screen {
+        Screen::Title | Screen::Levels | Screen::Dining | Screen::Result => {
+            if let (Some(sc), Some(r)) = (&app.scene, &app.round) {
+                sc.draw(&app.gl, r, &app.heroes[r.hero], app.chef.as_ref(), app.t);
+            }
+        }
+        Screen::Heroes => draw_hero_stage(app, &cam),
+        Screen::Album => {}
+    }
+    end3d(VIEW_W, VIEW_H);
+    // Bake smooth full-bleed 3D overlays (gradients, danger vignette, result scrim) onto the
+    // 448×336 offscreen target so the 1024×768 opaque blit avoids 270k–786k blended pixels/frame.
+    let mut overlay_done = false;
+    match app.screen {
+        Screen::Title => {
+            gfx::transformed(0.0, 0.0, 0.0, sx, sy, || {
+                gfx::grad_v(0.0, 0.0, gfx::W, 220.0, fade(INK, 0.75), fade(INK, 0.0));
+            });
+            overlay_done = true;
+        }
+        Screen::Levels => {
+            gfx::transformed(0.0, 0.0, 0.0, sx, sy, || {
+                gfx::grad_v(0.0, 250.0, gfx::W, gfx::H - 250.0, fade(INK, 0.0), fade(INK, 0.55));
+            });
+            overlay_done = true;
+        }
+        Screen::Dining => {
+            if let Some(r) = &app.round {
+                if r.danger.is_some() {
+                    let pulse = 0.5 + 0.5 * (app.t * 2.0 * PI).sin();
+                    let a = 0.25 + 0.3 * pulse;
+                    gfx::transformed(0.0, 0.0, 0.0, sx, sy, || {
+                        gfx::vignette_frame(0.0, 0.0, gfx::W, gfx::H, 54.0, fade(RED, a));
+                    });
+                    overlay_done = true;
+                }
+            }
+        }
+        Screen::Result => {
+            gfx::transformed(0.0, 0.0, 0.0, sx, sy, || {
+                gfx::rect(0.0, 0.0, gfx::W, gfx::H, fade(INK, 0.45));
+            });
+            overlay_done = true;
+        }
+        Screen::Heroes | Screen::Album => {}
+    }
+    unsafe { ffi::EndTextureMode() };
+    VIEW_PAUSED_READY.set(app.screen == Screen::Dining);
+    VIEW_RESULT_READY.set(app.screen == Screen::Result);
+    VIEW_OVERLAY_DONE.set(overlay_done);
     true
+}
+
+fn blit_handheld_view(dest: Rectangle, opaque: bool) {
+    let Some(target) = VIEW_TARGET.with(|s| s.get()) else { return };
+    let source = Rectangle { x: 0.0, y: 0.0, width: VIEW_W as f32, height: -(VIEW_H as f32) };
+    unsafe {
+        if opaque {
+            ffi::rlDrawRenderBatchActive();
+            ffi::rlDisableColorBlend();
+            ffi::DrawTexturePro(target.texture, source, dest, gfx::v(0.0, 0.0), 0.0, WHITE);
+            ffi::rlDrawRenderBatchActive();
+            ffi::rlEnableColorBlend();
+        } else {
+            ffi::BeginBlendMode(ffi::BlendMode::BLEND_ALPHA_PREMULTIPLY as i32);
+            ffi::DrawTexturePro(target.texture, source, dest, gfx::v(0.0, 0.0), 0.0, WHITE);
+            ffi::EndBlendMode();
+        }
+    }
 }
 
 /// The framebuffer rectangle the canvas covers. `View` is in drawing units:
@@ -81,23 +528,34 @@ pub fn clear_color(app: &App) -> Color {
     }
 }
 
+fn backdrop_heroes(app: &App) {
+    gfx::grad_v(0.0, 0.0, gfx::W, gfx::H, rgb(0x2B3A55), rgb(0x16152A));
+    for k in 0..3 {
+        let x = 130.0 + k as f32 * 190.0 + (app.t * 0.3 + k as f32).sin() * 20.0;
+        gfx::glow(x, 120.0, 220.0, fade(rgb(0x6C8EBF), 0.18));
+    }
+}
+
+/// Whether this screen draws a 2D backdrop under the 3D layer on the main framebuffer.
+pub fn has_backdrop(app: &App) -> bool {
+    match app.screen {
+        Screen::Album => true,
+        Screen::Heroes => !cfg!(feature = "gizlet-os") || app.icon,
+        _ => false,
+    }
+}
+
 /// The 2D backdrop drawn under the 3D layer.
 pub fn backdrop(app: &App) {
     match app.screen {
-        Screen::Heroes => {
-            gfx::grad_v(0.0, 0.0, gfx::W, gfx::H, rgb(0x2B3A55), rgb(0x16152A));
-            for k in 0..3 {
-                let x = 130.0 + k as f32 * 190.0 + (app.t * 0.3 + k as f32).sin() * 20.0;
-                gfx::glow(x, 120.0, 220.0, fade(rgb(0x6C8EBF), 0.18));
-            }
-        }
+        Screen::Heroes => backdrop_heroes(app),
         Screen::Album => ui::dotted_backdrop(rgb(0x2F4858), rgb(0x1B2733), app.t),
         _ => {}
     }
 }
 
-/// The 3D layer.
-pub fn draw3d(app: &App, view: View) {
+/// The 3D layer (or its pre-rendered handheld texture blit).
+pub fn draw3d(app: &App, view: View, handheld_rendered: bool) {
     if app.icon {
         return;
     }
@@ -106,20 +564,21 @@ pub fn draw3d(app: &App, view: View) {
     let dest = Rectangle { x: x as f32 / scale, y: y as f32 / scale, width: w as f32 / scale, height: h as f32 / scale };
     match app.screen {
         Screen::Title | Screen::Levels | Screen::Dining | Screen::Result => {
-            let (Some(sc), Some(r)) = (&app.scene, &app.round) else { return };
-            let draw = || sc.draw(&app.gl, r, &app.heroes[r.hero], app.chef.as_ref(), app.t);
-            if cfg!(feature = "gizlet-os") && draw_handheld_view(&sc.cam, dest, Some(sc.clear), draw) {
+            if handheld_rendered {
+                blit_handheld_view(dest, true);
                 return;
             }
+            let (Some(sc), Some(r)) = (&app.scene, &app.round) else { return };
             render::begin3d_wide(&sc.cam, x, y, w, h, fw, fh);
-            draw();
+            sc.draw(&app.gl, r, &app.heroes[r.hero], app.chef.as_ref(), app.t);
             end3d(fw, fh);
         }
         Screen::Heroes => {
-            let cam = hero_cam();
-            if cfg!(feature = "gizlet-os") && draw_handheld_view(&cam, dest, None, || draw_hero_stage(app, &cam)) {
+            if handheld_rendered {
+                blit_handheld_view(dest, true);
                 return;
             }
+            let cam = hero_cam();
             begin3d(&cam, x, y, w, h, fh);
             draw_hero_stage(app, &cam);
             end3d(fw, fh);
@@ -129,36 +588,53 @@ pub fn draw3d(app: &App, view: View) {
 }
 
 fn draw_hero_stage(app: &App, cam: &Camera) {
-            let mut light = Lighting::day();
-            light.sun_dir = v3(-0.3, 0.8, 0.6).norm();
-            let sel = app.hero_pos;
-            light.add_light(v3(hero_px(sel), 3.0, 1.0), 4.0, rgb(0xFFE7B0));
-            app.gl.light(&light, cam.eye);
-            let stage = STAGE.with(|s| {
-                *s.get_or_init(|| {
-                    let mut b = Builder::default();
-                    b.cylinder(v3(0.0, -0.2, 0.0), 1.0, 0.2, 40, rgb(0x8B5A3C), rgb(0xE2B98E));
-                    b.upload(false)
-                })
-            });
-            let a = crate::assets::get();
-            for i in 0..HEROES.len() {
-                let px = hero_px(i as f32);
-                let chosen = i == app.hero_sel;
-                let lift = if chosen { 0.08 } else { 0.0 };
-                let disc = M4::scale(0.5, 1.0, 0.5).then(&M4::translate(v3(px, lift, 0.0)));
-                let wood = Some(a.texture(a.tex("counter")));
-                app.gl.draw(stage, wood, &disc, &Look { emissive: if chosen { 0.25 } else { 0.0 }, ..Look::default() });
-                let open = app.save.hero_unlocked(i);
-                let yaw = if chosen { (app.t * 0.6).sin() * 0.3 } else { (px * -0.25) + (app.t * 0.4 + i as f32).sin() * 0.1 };
-                let m = app.heroes[i].place(v3(px, lift, 0.0), yaw, HEROES[i].height);
-                let look = if open {
-                    Look { rim: if chosen { 1.0 } else { 0.4 }, ..Look::default() }
-                } else {
-                    Look { tint: (rgb(0x0E0D18), 0.9), rim: 0.8, ..Look::default() }
-                };
-                app.heroes[i].draw(&app.gl, &m, &look, if chosen { Some(2.0) } else { None });
+    let mut light = Lighting::day();
+    light.sun_dir = v3(-0.3, 0.8, 0.6).norm();
+    let sel = app.hero_pos;
+    light.add_light(v3(hero_px(sel), 3.0, 1.0), 4.0, rgb(0xFFE7B0));
+    app.gl.light(&light, cam.eye);
+    let stage = STAGE.with(|s| {
+        *s.get_or_init(|| {
+            let mut b = Builder::default();
+            b.cylinder(v3(0.0, -0.2, 0.0), 1.0, 0.2, 24, rgb(0x8B5A3C), rgb(0xE2B98E));
+            b.upload(false)
+        })
+    });
+    let a = crate::assets::get();
+    let wood = Some(a.texture(a.tex("counter")));
+    let mut placements = [(M4::ID, Look::default(), false); HEROES.len()];
+    app.gl.with_lit(|| {
+        for i in 0..HEROES.len() {
+            let px = hero_px(i as f32);
+            let chosen = i == app.hero_sel;
+            let lift = if chosen { 0.08 } else { 0.0 };
+            let disc = M4::scale(0.5, 1.0, 0.5).then(&M4::translate(v3(px, lift, 0.0)));
+            app.gl.draw(stage, wood, &disc, &Look { emissive: if chosen { 0.25 } else { 0.0 }, ..Look::default() });
+            let open = app.save.hero_unlocked(i);
+            let yaw = if chosen { (app.t * 0.6).sin() * 0.3 } else { (px * -0.25) + (app.t * 0.4 + i as f32).sin() * 0.1 };
+            let m = app.heroes[i].place(v3(px, lift, 0.0), yaw, HEROES[i].height);
+            let look = if open {
+                Look { rim: if chosen { 1.0 } else { 0.4 }, ..Look::default() }
+            } else {
+                Look { tint: (rgb(0x0E0D18), 0.9), rim: 0.8, ..Look::default() }
+            };
+            placements[i] = (m, look, chosen);
+        }
+    });
+    for i in 0..HEROES.len() {
+        let (m, look, chosen) = placements[i];
+        if chosen {
+            app.heroes[i].draw(&app.gl, &m, &look, Some(2.0));
+        }
+    }
+    app.gl.with_lit(|| {
+        for i in 0..HEROES.len() {
+            let (m, look, chosen) = placements[i];
+            if !chosen {
+                app.heroes[i].draw(&app.gl, &m, &look, None);
             }
+        }
+    });
 }
 
 pub fn draw(app: &App) {
@@ -217,18 +693,22 @@ fn logo(app: &App, cx: f32, y: f32, size: f32) {
 }
 
 fn title(app: &App) {
-    gfx::grad_v(0.0, 0.0, gfx::W, 220.0, fade(INK, 0.75), fade(INK, 0.0));
-    logo(app, 320.0, 30.0, 78.0);
-    let sub = if app.lang == Lang::Zh { "OVEREATEN" } else { "自助大胃王" };
-    gfx::text_outlined(sub, 320.0, 128.0, 24.0, MUSTARD, INK, 2.5, Align::Center);
-    gfx::text_outlined(app.tr(tx::TAGLINE), 320.0, 160.0, 18.0, CREAM, INK, 2.0, Align::Center);
-    let owned = CARDS.iter().filter(|c| app.save.has(c.id)).count();
+    if !VIEW_OVERLAY_DONE.get() {
+        gfx::grad_v(0.0, 0.0, gfx::W, 220.0, fade(INK, 0.75), fade(INK, 0.0));
+    }
     rrect(16.0, 16.0, 120.0, 30.0, 15.0, fade(INK, 0.7));
-    gfx::text(&format!("{} {owned}/{}", app.tr(tx::COLLECTED), CARDS.len()), 76.0, 20.0, 17.0, CREAM, Align::Center);
     rrect(504.0, 16.0, 120.0, 30.0, 15.0, fade(INK, 0.7));
     ui::star(522.0, 31.0, 9.0, 1.0, GOLD, fade(CREAM, 0.3));
-    gfx::text(&format!("{}", app.save.total_stars()), 572.0, 20.0, 17.0, CREAM, Align::Center);
     rrect(16.0, 408.0, 608.0, 24.0, 12.0, fade(INK, 0.55));
+    if !blit_title_header(app) {
+        logo(app, 320.0, 30.0, TITLE_LOGO_SIZE);
+        let sub = if app.lang == Lang::Zh { "OVEREATEN" } else { "自助大胃王" };
+        gfx::text_outlined(sub, 320.0, 128.0, 24.0, MUSTARD, INK, 2.5, Align::Center);
+        gfx::text_outlined(app.tr(tx::TAGLINE), 320.0, 160.0, 18.0, CREAM, INK, 2.0, Align::Center);
+    }
+    let owned = CARDS.iter().filter(|c| app.save.has(c.id)).count();
+    gfx::text(&format!("{} {owned}/{}", app.tr(tx::COLLECTED), CARDS.len()), 76.0, 20.0, 17.0, CREAM, Align::Center);
+    gfx::text(&format!("{}", app.save.total_stars()), 572.0, 20.0, 17.0, CREAM, Align::Center);
     gfx::text(app.tr(tx::CREDITS), 320.0, 411.0, 15.0, fade(CREAM, 0.85), Align::Center);
     let [a, _, x] = app.labels;
     ui::prompts(&[(a, app.tr(tx::START)), (x, app.tr(tx::ALBUM)), ("Y", app.tr(tx::STATS)), ("Select", app.tr(tx::LANGUAGE))], true);
@@ -238,7 +718,7 @@ fn icon(app: &App) {
     ui::dotted_backdrop(rgb(0xEA6A3F), rgb(0xC4402A), 0.0);
     gfx::glow(320.0, 240.0, 230.0, fade(rgb(0xFFD08A), 0.55));
     if let Some(p) = app.portraits.get(Art::Dish(GOLDEN)) {
-        cards::blit(p, 120.0, 60.0, 400.0, 400.0 * cards::PH as f32 / cards::PW as f32, true, WHITE);
+        cards::blit(p, 120.0, 60.0, 400.0, 400.0 * cards::PH as f32 / cards::PW as f32, WHITE);
     }
     gfx::text_outlined("吃", 320.0, 330.0, 110.0, CREAM, INK, 6.0, Align::Center);
 }
@@ -317,7 +797,9 @@ pub fn stop_at(i: usize) -> (f32, f32) {
 fn levels(app: &App) {
     let (el, et, er, eb) = gfx::edges();
     // The room behind, dimmed toward the bottom so the path reads.
-    gfx::grad_v(el, 250.0, er - el, eb - 250.0, fade(INK, 0.0), fade(INK, 0.55));
+    if !VIEW_OVERLAY_DONE.get() {
+        gfx::grad_v(el, 250.0, er - el, eb - 250.0, fade(INK, 0.0), fade(INK, 0.55));
+    }
     // The path: a road of cream dashes between the stops.
     for i in 0..LEVELS.len() - 1 {
         let (x0, y0) = stop_at(i);
@@ -331,13 +813,19 @@ fn levels(app: &App) {
     }
     let accent = rgb(RESTAURANTS[0].accent);
     let sel = app.level_sel;
-    for i in 0..LEVELS.len() {
+    // Precompute stop layout once, then batch by texture:
+    // Pass 1 (ShapeAtlas): glows, stop bases, and star badges (0 texture switches).
+    // Pass 2 (HUD_ATLAS): stop rims and open stop numbers in one single texture bind.
+    // Pass 3 (ShapeAtlas): lock icons on locked stops.
+    let mut stops = [(0.0f32, 0.0f32, 0.0f32, false, false); LEVELS.len()];
+    for (i, slot) in stops.iter_mut().enumerate() {
         let (x, y) = stop_at(i);
         let chosen = i == sel;
         let open = app.save.level_open(i);
         let bounce = if chosen { (app.t * 5.0).sin().abs() * -5.0 } else { 0.0 };
         let r = if chosen { 25.0 } else { 20.0 };
         let y = y + bounce;
+        *slot = (x, y, r, chosen, open);
         if chosen {
             gfx::glow(x, y, 46.0, fade(GOLD, 0.5));
         }
@@ -345,22 +833,29 @@ fn levels(app: &App) {
         gfx::circle(x, y, r + 3.0, WHITE);
         let face = if !open { rgb(0x8A8494) } else if chosen { rgb(0x4A90C2) } else { accent };
         gfx::circle(x, y, r, face);
-        // Stripes round the rim, like a sushi plate.
-        for k in 0..12 {
-            let a0 = k as f32 * 30.0;
-            gfx::ring(x, y, r * 0.72, r, a0, a0 + 15.0, fade(WHITE, 0.55));
-        }
-        gfx::circle(x - r * 0.3, y - r * 0.35, r * 0.3, fade(WHITE, 0.3));
-        if open {
-            sticker_text(&format!("{}", i + 1), x, y - r * 0.62, r * 1.15, WHITE, Align::Center);
-        } else {
-            ui::lock(x, y + 3.0, WHITE);
-        }
         let st = app.save.stars_of(i);
         for k in 0..3 {
             let sx = x + (k as f32 - 1.0) * 11.0;
             let sy = y - r - 9.0 + if k == 1 { -3.0 } else { 0.0 };
             ui::star(sx, sy, 6.0, if (k as u32) < st { 1.0 } else { 0.0 }, GOLD, fade(WHITE, 0.55));
+        }
+    }
+    for (i, &(x, y, r, _, open)) in stops.iter().enumerate() {
+        let scale = r / 25.0;
+        if !blit_hud(SPR_STOP_RIM, x, y, scale) {
+            for k in 0..12 {
+                let a0 = k as f32 * 30.0;
+                gfx::ring(x, y, r * 0.72, r, a0, a0 + 15.0, fade(WHITE, 0.55));
+            }
+            gfx::circle(x - r * 0.3, y - r * 0.35, r * 0.3, fade(WHITE, 0.3));
+        }
+        if open && (i >= 8 || !blit_hud(spr_stop_num(i), x, y, scale)) {
+            sticker_text(&format!("{}", i + 1), x, y - r * 0.62, r * 1.15, WHITE, Align::Center);
+        }
+    }
+    for &(x, y, _, _, open) in &stops {
+        if !open {
+            ui::lock(x, y + 3.0, WHITE);
         }
     }
     // The hero on the chosen stop, eased between stops as the choice moves.
@@ -373,7 +868,7 @@ fn levels(app: &App) {
     if let Some(p) = app.portraits.get(Art::Hero(app.hero_sel)) {
         let hop = (app.t * 5.0).sin().abs() * 5.0;
         gfx::circle(hx, hy - 4.0, 14.0, fade(INK, 0.25));
-        cards::blit(p, hx - 34.0, hy - 80.0 - hop, 68.0, 62.0, true, WHITE);
+        cards::blit(p, hx - 34.0, hy - 80.0 - hop, 68.0, 62.0, WHITE);
     }
     level_ticket(app, sel, hx);
     // Top left: the hero; top right: every star won.
@@ -382,7 +877,7 @@ fn levels(app: &App) {
         gfx::circle(x + 1.5, y + 4.0, 25.0, fade(INK, 0.3));
         gfx::circle(x, y, 25.0, WHITE);
         gfx::circle(x, y, 22.0, rgb(HEROES[app.hero_sel].accent));
-        cards::blit(p, x - 26.0, y - 30.0, 52.0, 48.0, true, WHITE);
+        cards::blit(p, x - 26.0, y - 30.0, 52.0, 48.0, WHITE);
     }
     let total: u32 = (0..LEVELS.len()).map(|i| app.save.stars_of(i)).sum();
     let (x, y) = (er - 92.0, et + 14.0);
@@ -390,7 +885,9 @@ fn levels(app: &App) {
     rrect(x, y, 80.0, 36.0, 18.0, WHITE);
     rrect(x + 3.0, y + 3.0, 74.0, 30.0, 15.0, rgb(0xFFF1C9));
     ui::star(x + 20.0, y + 18.0, 12.0, 1.0, GOLD, GOLD);
-    sticker_text(&format!("{total}"), x + 54.0, y + 4.0, 22.0, rgb(0x5A3A12), Align::Center);
+    if !blit_hud_numbers(&[(0, x + 54.0, y + 18.0, 0.0, 1.0)]) {
+        sticker_text(&format!("{total}"), x + 54.0, y + 4.0, 22.0, rgb(0x5A3A12), Align::Center);
+    }
     let [a, b, _] = app.labels;
     ui::prompts(&[(a, "GO"), (b, "←")], true);
 }
@@ -406,10 +903,10 @@ fn level_ticket(app: &App, i: usize, cx: f32) {
     let _ = sx;
     gfx::transformed(cx, y + h, 0.0, pop, pop, || {
         let (x, y) = (x - cx, -h);
-        rrect(x + 2.0, y + 5.0, w, h, 14.0, fade(INK, 0.35));
-        rrect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 16.0, WHITE);
-        rrect(x, y, w, h, 13.0, rgb(0xFFE3EA));
-        rrect(x + 4.0, y + 4.0, w - 8.0, h - 8.0, 10.0, PAPER);
+        gfx::rrect_lines(x + 2.0, y + 5.0, w, h, 14.0, 9.0, fade(INK, 0.35));
+        rrect(x + 3.0, y + 3.0, w - 6.0, h - 6.0, 11.0, PAPER);
+        gfx::rrect_lines(x, y, w, h, 13.0, 4.5, rgb(0xFFE3EA));
+        gfx::rrect_lines(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 16.0, 3.5, WHITE);
         // The notches of a ticket and its pointer down to the stop.
         gfx::circle(x - 1.0, y + h / 2.0, 7.0, fade(INK, 0.55));
         gfx::circle(x + w + 1.0, y + h / 2.0, 7.0, fade(INK, 0.55));
@@ -418,7 +915,7 @@ fn level_ticket(app: &App, i: usize, cx: f32) {
         // The room's picture.
         rrect(x + 10.0, y + 10.0, 104.0, 124.0, 9.0, rgb(0xF4D9B8));
         if let Some(p) = app.portraits.get(Art::Level(i)) {
-            cards::blit(p, x + 10.0, y + 24.0, 104.0, 95.0, true, WHITE);
+            cards::blit(p, x + 10.0, y + 24.0, 104.0, 95.0, WHITE);
         }
         // The room's name, then its tasks.
         gfx::text(d.name.get(app.lang), x + 126.0, y + 10.0, 18.0, INK, Align::Left);
@@ -433,7 +930,9 @@ fn level_ticket(app: &App, i: usize, cx: f32) {
                 rrect(-bw / 2.0 + 1.0, -bh / 2.0 + 4.0, bw, bh, bh / 2.0, rgb(0x2F7A2F));
                 rrect(-bw / 2.0, -bh / 2.0, bw, bh, bh / 2.0, rgb(0x5BC24A));
                 rrect(-bw / 2.0 + 6.0, -bh / 2.0 + 4.0, bw - 12.0, bh / 2.0 - 4.0, 6.0, fade(WHITE, 0.35));
-                sticker_text("GO", 0.0, -11.0, 19.0, WHITE, Align::Center);
+                if !blit_hud(SPR_GO, 0.0, 0.0, 1.0) {
+                    sticker_text("GO", 0.0, -11.0, 19.0, WHITE, Align::Center);
+                }
             });
         } else {
             rrect(bx, by, bw, bh, bh / 2.0, rgb(0x8A8494));
@@ -508,13 +1007,12 @@ fn hud(app: &App, r: &Round) {
     let (el, et, er, eb) = gfx::edges();
     // The danger: red edges and a countdown over the visitor.
     if let Some(t) = r.danger {
-        let pulse = 0.5 + 0.5 * (app.t * 2.0 * PI).sin();
-        let a = 0.25 + 0.3 * pulse;
-        let (w, h) = (er - el, eb - et);
-        gfx::grad_v(el, et, w, 60.0, fade(RED, a), fade(RED, 0.0));
-        gfx::grad_v(el, eb - 60.0, w, 60.0, fade(RED, 0.0), fade(RED, a));
-        gfx::grad_h(el, et, 60.0, h, fade(RED, a), fade(RED, 0.0));
-        gfx::grad_h(er - 60.0, et, 60.0, h, fade(RED, 0.0), fade(RED, a));
+        if !VIEW_OVERLAY_DONE.get() {
+            let pulse = 0.5 + 0.5 * (app.t * 2.0 * PI).sin();
+            let a = 0.25 + 0.3 * pulse;
+            let (w, h) = (er - el, eb - et);
+            gfx::vignette_frame(el, et, w, h, 54.0, fade(RED, a));
+        }
         let left = (r.hero_def().hospital_s - t).max(0.0);
         let floor = r.layout.floor_at(r.player.pos);
         let (x, y) = app.on_canvas(r.player.pos, floor + 200.0);
@@ -541,10 +1039,20 @@ fn hud(app: &App, r: &Round) {
     }
     food_cards(app, r);
     let [belly_at, task_at, money_at] = rings_at();
-    belly_ring(app, r, belly_at.0, belly_at.1);
-    task_disc(app, r, task_at.0, task_at.1);
-    money(app, r, money_at.0, money_at.1);
-    clock(app, r);
+    let n0 = belly_ring(app, r, belly_at.0, belly_at.1);
+    let n1 = task_disc(app, r, task_at.0, task_at.1);
+    let n2 = money(app, r, money_at.0, money_at.1);
+    let n3 = clock(app, r);
+    let nums = [n0, n1, n2, n3];
+    if !blit_hud_numbers(&nums) {
+        let specs = hud_number_specs(app, r);
+        for &(slot, x, y, deg, scale) in &nums {
+            let (ref text, size, color) = specs[slot];
+            gfx::transformed(x, y, deg, scale, scale, || {
+                bold_number(text, 0.0, 0.0, size, color);
+            });
+        }
+    }
     if r.lean.abs() > 0.05 {
         let dir = if r.lean > 0.0 { "→" } else { "←" };
         let s = 1.0 + 0.1 * (app.t * 8.0).sin();
@@ -568,6 +1076,21 @@ fn hud(app: &App, r: &Round) {
 fn food_cards(app: &App, r: &Round) {
     let top = gfx::edges().1 + 12.0;
     let reach = r.reachable().map(|i| r.plates[i].id);
+    // Collect visible cards once so all ShapeAtlas card frames/bars batch before portrait blits.
+    struct Item {
+        x: f32,
+        y: f32,
+        a: f32,
+        sx: f32,
+        grey: f32,
+        near: bool,
+        golden: bool,
+        dish: usize,
+        left: f32,
+        seen: bool,
+        gone: bool,
+    }
+    let mut items: Vec<Item> = Vec::with_capacity(FOOD_CARDS);
     for c in &app.food {
         if c.slot >= FOOD_CARDS || c.x.is_nan() {
             continue;
@@ -597,34 +1120,60 @@ fn food_cards(app: &App, r: &Round) {
         let near = reach == Some(c.id) && c.gone.is_none();
         if near {
             y += 6.0;
-            gfx::glow(x + CARD_W / 2.0, y + CARD_H / 2.0, 46.0, fade(GOLD, 0.45));
         }
-        let golden = c.dish == GOLDEN;
-        let pic = app.portraits.get(Art::Food(c.dish));
-        gfx::transformed(x + CARD_W / 2.0, y + CARD_H / 2.0, 0.0, sx, 1.0, || {
-            let (x, y, w, h) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W, CARD_H);
-            rrect(x + 2.0, y + 4.0, w, h, 9.0, fade(INK, 0.35 * a));
-            let face = if golden { rgb(0xFFE9A8) } else { PAPER };
-            rrect(x, y, w, h, 9.0, fade(mix(face, rgb(0x9A968E), grey), a));
-            if golden || near {
-                gfx::rrect_lines(x, y, w, h, 9.0, 2.0, fade(if golden { rgb(0xD9A21B) } else { GOLD }, a));
-            }
-            // The time left on the belt.
-            let bar = if c.left > 0.5 { MINT } else if c.left > 0.25 { MUSTARD } else { RED };
-            rrect(x + 5.0, y + 5.0, w - 10.0, 6.0, 3.0, fade(INK, 0.18 * a));
-            if c.gone.is_none() {
-                rrect(x + 5.0, y + 5.0, ((w - 10.0) * c.left).max(6.0), 6.0, 3.0, fade(bar, a));
-            }
-            if c.seen {
-                if let Some(p) = pic {
-                    cards::blit(p, x + 3.0, y + 12.0, w - 6.0, 41.0, true, fade(mix(WHITE, rgb(0x8A8A8A), grey), a));
-                }
-            } else {
-                gfx::text("?", 0.0, y + 18.0, 26.0, fade(INK, 0.5 * a), Align::Center);
-            }
-            // The plate's colour, which is its price.
-            rrect(x + 9.0, y + h - 9.0, w - 18.0, 5.0, 2.5, fade(rgb(DISHES[c.dish].hue.plate()), a));
+        items.push(Item {
+            x,
+            y,
+            a,
+            sx,
+            grey,
+            near,
+            golden: c.dish == GOLDEN,
+            dish: c.dish,
+            left: c.left,
+            seen: c.seen,
+            gone: c.gone.is_some(),
         });
+    }
+    // Pass 1: all card glows, shadows, faces, bars, and price pills in one ShapeAtlas batch.
+    for it in &items {
+        if it.near {
+            gfx::glow(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 46.0, fade(GOLD, 0.45));
+        }
+        gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
+            let (x, y, w, h) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W, CARD_H);
+            rrect(x + 2.0, y + 4.0, w, h, 9.0, fade(INK, 0.35 * it.a));
+            let face = if it.golden { rgb(0xFFE9A8) } else { PAPER };
+            rrect(x, y, w, h, 9.0, fade(mix(face, rgb(0x9A968E), it.grey), it.a));
+            let bar = if it.left > 0.5 { MINT } else if it.left > 0.25 { MUSTARD } else { RED };
+            rrect(x + 5.0, y + 5.0, w - 10.0, 6.0, 3.0, fade(INK, 0.18 * it.a));
+            if !it.gone {
+                rrect(x + 5.0, y + 5.0, ((w - 10.0) * it.left).max(6.0), 6.0, 3.0, fade(bar, it.a));
+            }
+            rrect(x + 9.0, y + h - 9.0, w - 18.0, 5.0, 2.5, fade(rgb(DISHES[it.dish].hue.plate()), it.a));
+            if it.golden || it.near {
+                gfx::rrect_lines(x, y, w, h, 9.0, 2.0, fade(if it.golden { rgb(0xD9A21B) } else { GOLD }, it.a));
+            }
+        });
+    }
+    // Pass 2: all seen dish portraits from the single Portraits atlas (one flush), then unseen '?'.
+    for it in &items {
+        if it.seen {
+            gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
+                let (x, y, w) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W);
+                if let Some(p) = app.portraits.get(Art::Food(it.dish)) {
+                    cards::blit(p, x + 3.0, y + 12.0, w - 6.0, 41.0, fade(mix(WHITE, rgb(0x8A8A8A), it.grey), it.a));
+                }
+            });
+        }
+    }
+    for it in &items {
+        if !it.seen {
+            gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
+                let y = -CARD_H / 2.0;
+                gfx::text("?", 0.0, y + 18.0, 26.0, fade(INK, 0.5 * it.a), Align::Center);
+            });
+        }
     }
 }
 
@@ -636,6 +1185,13 @@ const BAND: (f32, f32) = (DISC - 9.0, DISC - 2.0);
 /// A disc in the HUD, like a thick ten-sided token: a shadow, a dark side
 /// under it, a rim, a dark face and the empty band.
 fn disc(x: f32, y: f32) {
+    if blit_hud(SPR_DISC_BASE, x, y, 1.0) {
+        return;
+    }
+    draw_disc_raw(x, y);
+}
+
+fn draw_disc_raw(x: f32, y: f32) {
     gfx::poly(x + 1.0, y + 8.0, SIDES, DISC, 0.0, fade(INK, 0.3));
     let mut k = 5.0;
     while k > 0.0 {
@@ -650,6 +1206,13 @@ fn disc(x: f32, y: f32) {
 /// Light over a disc once its band is drawn: the band lit from the top left
 /// and shaded to the bottom right, and a lip where the face sinks in.
 fn disc_light(x: f32, y: f32) {
+    if blit_hud(SPR_DISC_LIGHT, x, y, 1.0) {
+        return;
+    }
+    draw_disc_light_raw(x, y);
+}
+
+fn draw_disc_light_raw(x: f32, y: f32) {
     let (r0, r1) = BAND;
     gfx::poly_ring(x, y, SIDES, r0, r1, 0.0, 150.0, 300.0, fade(WHITE, 0.22));
     gfx::poly_ring(x, y, SIDES, r0, r1, 0.0, 330.0, 480.0, fade(INK, 0.22));
@@ -662,26 +1225,17 @@ fn disc_light(x: f32, y: f32) {
 /// A big chunky number centred on `(x, y)`: white with a thick brown
 /// outline, a pale lower edge that gives it depth, and a drop under it.
 fn bold_number(s: &str, x: f32, y: f32, size: f32, c: Color) {
-    let d = (size * 0.12).max(2.0);
-    let top = y - size * 0.62;
-    let brown = rgb(0x5A2E12);
-    gfx::text_outlined(s, x + 0.8, top + d * 1.1, size, fade(INK, 0.55), fade(INK, 0.55), d, Align::Center);
-    gfx::text_outlined(s, x, top, size, brown, brown, d, Align::Center);
-    gfx::text(s, x, top + size * 0.06, size, mix(c, rgb(0x9C8F86), 0.45), Align::Center);
-    gfx::text(s, x, top, size, c, Align::Center);
+    gfx::text_bold(s, x, y, size, c, fade(INK, 0.55), rgb(0x5A2E12), mix(c, rgb(0x9C8F86), 0.45));
 }
 
 /// A bubbly number: a white rim and a dark drop under it, like a sticker.
 fn sticker_text(s: &str, x: f32, y: f32, size: f32, c: Color, align: Align) {
-    let d = (size * 0.09).max(2.0);
-    gfx::text_outlined(s, x + d * 0.4, y + d * 0.9, size, fade(INK, 0.55), fade(INK, 0.55), d + 1.5, align);
-    gfx::text_outlined(s, x, y, size, c, WHITE, d + 1.0, align);
-    gfx::text_outlined(s, x, y, size, c, INK, d * 0.45, align);
+    gfx::text_sticker(s, x, y, size, c, fade(INK, 0.55), WHITE, INK, align);
 }
 
 /// How full the stomach is: a disc whose band fills green, then orange,
 /// then red and beating past full, with the percentage in the middle.
-fn belly_ring(app: &App, r: &Round, x: f32, y: f32) {
+fn belly_ring(app: &App, r: &Round, x: f32, y: f32) -> (usize, f32, f32, f32, f32) {
     let shown = app.shown_fullness;
     let danger = r.danger.is_some();
     let over = shown > RULES.capacity;
@@ -719,17 +1273,13 @@ fn belly_ring(app: &App, r: &Round, x: f32, y: f32) {
         }
     }
     disc_light(x, y);
-    let scale = 1.0 + 0.08 * pulse;
-    let label = format!("{shown:.0}%");
-    gfx::transformed(x, y, 8.0, scale, scale, || {
-        bold_number(&label, 0.0, 0.0, 21.0, WHITE);
-    });
+    (0, x, y, 8.0, 1.0 + 0.08 * pulse)
 }
 
 /// The meal's tasks as segments of the band: the room's task fills as it
 /// goes and each one done lights up, with how many are done in the middle;
 /// all of them done turns it gold.
-fn task_disc(app: &App, r: &Round, x: f32, y: f32) {
+fn task_disc(app: &App, r: &Round, x: f32, y: f32) -> (usize, f32, f32, f32, f32) {
     let (now, target) = r.def().main.progress(&r.tally);
     let mut segs = vec![(r.main_state, (now / target.max(1e-3)).clamp(0.0, 1.0))];
     segs.extend(r.goal_state.iter().map(|s| (*s, 0.0)));
@@ -766,10 +1316,7 @@ fn task_disc(app: &App, r: &Round, x: f32, y: f32) {
         gfx::poly_ring(x, y, SIDES, BAND.0, BAND.1, 0.0, a - 4.0, a + 4.0, rgb(0x3B3050));
     }
     disc_light(x, y);
-    let color = if all { mix(GOLD, rgb(0xFFF3C0), shine * 0.5) } else { WHITE };
-    gfx::transformed(x, y, 5.0, 1.0, 1.0, || {
-        bold_number(&format!("{done}/{n}"), 0.0, 0.0, 23.0, color);
-    });
+    (1, x, y, 5.0, 1.0)
 }
 
 /// A task's kind as a round sticker of radius `r`: lit while open or done,
@@ -874,14 +1421,16 @@ fn coin_face(r: f32) {
 fn coin(x: f32, y: f32, r: f32, spin: f32) {
     let sx = 0.35 + 0.65 * spin.abs();
     gfx::transformed(x, y, 0.0, sx, 1.0, || {
-        gfx::circle(1.0, r * 0.35 + 1.5, r, fade(INK, 0.3));
-        coin_face(r);
+        if !blit_hud(SPR_COIN, 0.0, 0.0, r / COIN) {
+            gfx::circle(1.0, r * 0.35 + 1.5, r, fade(INK, 0.3));
+            coin_face(r);
+        }
     });
 }
 
 /// What the meal has eaten, in money: the amount on a big gold coin, which
 /// glows once it pays back the ticket.
-fn money(app: &App, r: &Round, x: f32, y: f32) {
+fn money(app: &App, r: &Round, x: f32, y: f32) -> (usize, f32, f32, f32, f32) {
     let ticket = r.def().admission as f32;
     let shown = app.shown_score;
     let paid = shown >= ticket.max(1.0);
@@ -890,20 +1439,13 @@ fn money(app: &App, r: &Round, x: f32, y: f32) {
         let a = 0.25 + 0.15 * shine + app.paid_flash * 0.4;
         gfx::glow(x, y, COIN * 2.2 + app.paid_flash * 40.0, fade(GOLD, a));
     }
-    let label = format!("{:.0}", shown);
-    let mut size = 28.0;
-    let w = gfx::measure(&label, size);
-    if w > COIN * 1.35 {
-        size *= COIN * 1.35 / w;
-    }
     let bump = 1.0 + app.bump_score * 0.12 + app.paid_flash * 0.3;
     let coin_angle = -6.0;
     gfx::transformed(x, y, coin_angle, bump, bump, || {
-        gfx::circle(1.5, COIN * 0.2 + 5.0, COIN, fade(INK, 0.3));
-        coin_face(COIN);
-        gfx::transformed(0.0, 0.0, 11.0 - coin_angle, 1.0, 1.0, || {
-            bold_number(&label, 0.0, 0.0, size, WHITE);
-        });
+        if !blit_hud(SPR_COIN, 0.0, 0.0, 1.0) {
+            gfx::circle(1.5, COIN * 0.2 + 5.0, COIN, fade(INK, 0.3));
+            coin_face(COIN);
+        }
     });
     // The combo: a flame and its multiplier, burning down, over the coin.
     if r.combo >= 2 && r.combo_left() > 0.0 {
@@ -919,11 +1461,53 @@ fn money(app: &App, r: &Round, x: f32, y: f32) {
         gfx::text_outlined(&s, fx + 11.0, fy - 10.0, 17.0, BLUSH, INK, 2.0, Align::Left);
         rrect(fx + 12.0, fy + 9.0, 44.0 * k, 3.0, 1.5, fade(BLUSH, 0.85));
     }
+    (2, x, y, 11.0, bump)
+}
+
+fn draw_clock_body_raw() {
+    let rr = 32.0;
+    let (edge, side, dark, light) = (rgb(0x46525F), rgb(0x5C6976), rgb(0x8795A3), rgb(0xB9C5D0));
+    let face = rgb(0xF6F7F9);
+    gfx::circle(1.5, 9.0, rr + 3.0, fade(INK, 0.3));
+    // The ring on top, the stem and a button at the side, each with a
+    // darker side under it.
+    let knob = |dy: f32, c: Color, c2: Color| {
+        gfx::ring(0.0, -rr - 12.0 + dy, 4.0, 8.5, 0.0, 360.0, c);
+        gfx::rrect(-5.5, -rr - 6.0 + dy, 11.0, 9.0, 3.0, c);
+        gfx::ring(0.0, -rr - 12.0 + dy, 5.3, 7.3, 0.0, 360.0, c2);
+        gfx::rrect(-3.8, -rr - 4.5 + dy, 7.6, 5.5, 2.0, c2);
+    };
+    knob(2.0, edge, side);
+    knob(0.0, edge, light);
+    for (dy, c, c2) in [(2.0, edge, side), (0.0, edge, light)] {
+        gfx::transformed(0.0, dy, -42.0, 1.0, 1.0, || {
+            gfx::rrect(-7.0, -rr - 8.0, 14.0, 11.0, 3.5, c);
+            gfx::rrect(-5.2, -rr - 6.5, 10.4, 7.5, 2.5, c2);
+        });
+    }
+    // The case: its side, a dark rim, and steel lit from the top left.
+    gfx::circle(0.0, 5.0, rr + 2.0, side);
+    gfx::circle(0.0, 5.0, rr + 2.0, fade(edge, 0.5));
+    gfx::circle(0.0, 0.0, rr + 2.0, edge);
+    gfx::circle(0.0, 0.0, rr, dark);
+    gfx::circle(-2.0, -2.5, rr - 2.5, light);
+    gfx::ring(0.0, 0.0, rr - 5.0, rr - 2.5, 200.0, 320.0, fade(WHITE, 0.55));
+    // The dial, sunk into the case.
+    let fr = rr * 0.74;
+    gfx::circle(0.0, 0.0, fr + 2.0, rgb(0x5E6C7A));
+    gfx::circle(0.0, 0.0, fr, face);
+    gfx::ring(0.0, 0.0, fr - 3.0, fr, 190.0, 350.0, fade(INK, 0.16));
+    for i in 0..12 {
+        let a = (i as f32 * 30.0).to_radians();
+        let (c, s) = (a.cos(), a.sin());
+        gfx::line(c * fr * 0.78, s * fr * 0.78, c * fr * 0.92, s * fr * 0.92, 1.6, rgb(0xAEB8C2));
+    }
+    gfx::ring(0.0, 0.0, fr * 0.55, fr * 0.72, 210.0, 255.0, fade(WHITE, 0.7));
 }
 
 /// The time left: a chunky steel stopwatch in the bottom right with the
 /// minutes and seconds written across it.
-fn clock(app: &App, r: &Round) {
+fn clock(app: &App, r: &Round) -> (usize, f32, f32, f32, f32) {
     let (_, _, er, eb) = gfx::edges();
     let (x, y) = (er - 54.0, eb - 50.0);
     let d = r.def();
@@ -932,51 +1516,15 @@ fn clock(app: &App, r: &Round) {
     let tick = if late { (1.0 - left.fract()).powi(3) } else { 0.0 };
     let s = 1.0 + 0.12 * tick;
     let rr = 32.0;
-    let (edge, side, dark, light) = (rgb(0x46525F), rgb(0x5C6976), rgb(0x8795A3), rgb(0xB9C5D0));
-    let face = if late { mix(rgb(0xF6F7F9), rgb(0xFFB3B3), tick) } else { rgb(0xF6F7F9) };
     gfx::transformed(x, y, 0.0, s, s, || {
-        gfx::circle(1.5, 9.0, rr + 3.0, fade(INK, 0.3));
-        // The ring on top, the stem and a button at the side, each with a
-        // darker side under it.
-        let knob = |dy: f32, c: Color, c2: Color| {
-            gfx::ring(0.0, -rr - 12.0 + dy, 4.0, 8.5, 0.0, 360.0, c);
-            gfx::rrect(-5.5, -rr - 6.0 + dy, 11.0, 9.0, 3.0, c);
-            gfx::ring(0.0, -rr - 12.0 + dy, 5.3, 7.3, 0.0, 360.0, c2);
-            gfx::rrect(-3.8, -rr - 4.5 + dy, 7.6, 5.5, 2.0, c2);
-        };
-        knob(2.0, edge, side);
-        knob(0.0, edge, light);
-        for (dy, c, c2) in [(2.0, edge, side), (0.0, edge, light)] {
-            gfx::transformed(0.0, dy, -42.0, 1.0, 1.0, || {
-                gfx::rrect(-7.0, -rr - 8.0, 14.0, 11.0, 3.5, c);
-                gfx::rrect(-5.2, -rr - 6.5, 10.4, 7.5, 2.5, c2);
-            });
+        if !blit_hud(SPR_CLOCK, 0.0, 0.0, 1.0) {
+            draw_clock_body_raw();
         }
-        // The case: its side, a dark rim, and steel lit from the top left.
-        gfx::circle(0.0, 5.0, rr + 2.0, side);
-        gfx::circle(0.0, 5.0, rr + 2.0, fade(edge, 0.5));
-        gfx::circle(0.0, 0.0, rr + 2.0, edge);
-        gfx::circle(0.0, 0.0, rr, dark);
-        gfx::circle(-2.0, -2.5, rr - 2.5, light);
-        gfx::ring(0.0, 0.0, rr - 5.0, rr - 2.5, 200.0, 320.0, fade(WHITE, 0.55));
-        // The dial, sunk into the case.
-        let fr = rr * 0.74;
-        gfx::circle(0.0, 0.0, fr + 2.0, rgb(0x5E6C7A));
-        gfx::circle(0.0, 0.0, fr, face);
-        gfx::ring(0.0, 0.0, fr - 3.0, fr, 190.0, 350.0, fade(INK, 0.16));
-        for i in 0..12 {
-            let a = (i as f32 * 30.0).to_radians();
-            let (c, s) = (a.cos(), a.sin());
-            gfx::line(c * fr * 0.78, s * fr * 0.78, c * fr * 0.92, s * fr * 0.92, 1.6, rgb(0xAEB8C2));
+        if late && tick > 0.01 {
+            gfx::circle(0.0, 0.0, rr * 0.74, fade(rgb(0xFF5A5A), 0.32 * tick));
         }
-        gfx::ring(0.0, 0.0, fr * 0.55, fr * 0.72, 210.0, 255.0, fade(WHITE, 0.7));
     });
-    let secs = left.ceil().max(0.0) as i32;
     let ds = 1.0 + 0.2 * tick;
-    let digits = if late { rgb(0xFF6B6B) } else { WHITE };
-    gfx::transformed(x, y + 6.0, -5.0, ds, ds, || {
-        bold_number(&format!("{:02}:{:02}", secs / 60, secs % 60), 0.0, 0.0, 32.0, digits);
-    });
     // When the next golden plate comes, if that is the task.
     if let Some(g) = r.next_golden() {
         if matches!(d.main, Goal::Golden { .. }) && g - r.t < 30.0 {
@@ -988,6 +1536,7 @@ fn clock(app: &App, r: &Round) {
             gfx::text_outlined(&secs, cx + 2.0, cy - 10.0, 18.0, GOLD, INK, 2.0, Align::Left);
         }
     }
+    (3, x, y + 6.0, -5.0, ds)
 }
 
 fn pause(app: &App, sel: usize) {
@@ -1042,7 +1591,9 @@ pub fn rack_slot(i: usize, n: usize) -> (f32, f32) {
 fn result(app: &App) {
     let Some(s) = &app.summary else { return };
     let lang = app.lang;
-    cover(fade(INK, 0.45));
+    if !VIEW_OVERLAY_DONE.get() {
+        cover(fade(INK, 0.45));
+    }
     // The receipt on the left.
     let (x, y, w, h) = (24.0, 20.0, 290.0, 410.0);
     let slide = ease_out(s.t * 2.5);

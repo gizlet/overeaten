@@ -112,6 +112,7 @@ pub struct App {
     pub paid: bool,
     pub paid_flash: f32,
     music: bool,
+    skin_tick: u32,
 }
 
 /// Seconds a coin takes to fly into the money.
@@ -198,6 +199,7 @@ impl App {
             paid: false,
             paid_flash: 0.0,
             music: false,
+            skin_tick: 0,
             save,
         };
         // Start on the first room still waiting for its stars.
@@ -313,7 +315,9 @@ impl App {
         self.fade = (self.fade - dt * 4.0).max(0.0);
         self.bump_score = (self.bump_score - dt * 4.0).max(0.0);
         self.fx.update(dt);
-        self.stats.update(dt);
+        if self.stats_on {
+            self.stats.update(dt);
+        }
         if c.pressed(Button::Y) {
             self.stats_on = !self.stats_on;
         }
@@ -380,29 +384,43 @@ impl App {
         self.level_pos += (self.level_sel as f32 - self.level_pos) * (1.0 - (-dt * 12.0).exp());
         self.hero_pos += (self.hero_sel as f32 - self.hero_pos) * (1.0 - (-dt * 10.0).exp());
         // The visitors move to the meal on screen.
+        let frozen_3d = (self.screen == Screen::Dining && self.paused.is_some())
+            || (cfg!(feature = "gizlet-os") && self.screen == Screen::Result && self.screen_t > 0.05);
         if let (Some(r), Some(sc)) = (&self.round, &mut self.scene) {
-            sc.follow(r, dt);
+            if !frozen_3d {
+                sc.follow(r, dt);
+            }
         }
-        let shown = self.round.as_ref().map(|r| (r.hero, scene::act_of(r), scene::belly_of(r)));
-        let mut jobs = Vec::with_capacity(self.heroes.len() + 1);
-        for (i, h) in self.heroes.iter_mut().enumerate() {
-            match shown {
-                Some((hero, act, belly)) if hero == i && self.screen != Screen::Heroes => jobs.push((h, act, belly)),
-                _ if self.screen == Screen::Heroes => {
-                    let act = if i == self.hero_sel && self.save.hero_unlocked(i) { Act::Cheer } else { Act::Idle };
-                    jobs.push((h, act, 0.0));
+        self.skin_tick = self.skin_tick.wrapping_add(1);
+        if !frozen_3d {
+            let shown = self.round.as_ref().map(|r| (r.hero, scene::act_of(r), scene::belly_of(r)));
+            let mut jobs = Vec::with_capacity(self.heroes.len() + 1);
+            for (i, h) in self.heroes.iter_mut().enumerate() {
+                match shown {
+                    Some((hero, act, belly)) if hero == i && self.screen != Screen::Heroes => jobs.push((h, act, belly)),
+                    _ if self.screen == Screen::Heroes => {
+                        let chosen = i == self.hero_sel;
+                        let act = if chosen && self.save.hero_unlocked(i) { Act::Cheer } else { Act::Idle };
+                        if chosen || (i & 1) == (self.skin_tick as usize & 1) {
+                            jobs.push((h, act, 0.0));
+                        } else {
+                            h.advance_only(dt, act);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if let (Some(chef), Some(round)) = (&mut self.chef, &self.round) {
+                let since = round.t - round.last_served;
+                let act = if since < 0.8 { Act::Eat(since / 0.8) } else { Act::Idle };
+                if self.screen != Screen::Heroes && self.screen != Screen::Album {
+                    jobs.push((chef, act, 0.0));
+                }
+            }
+            if !jobs.is_empty() {
+                crate::hero::animate(dt, &mut jobs);
             }
         }
-        if let (Some(chef), Some(round)) = (&mut self.chef, &self.round) {
-            let since = round.t - round.last_served;
-            let act = if since < 0.8 { Act::Eat(since / 0.8) } else { Act::Idle };
-            if self.screen != Screen::Heroes && self.screen != Screen::Album {
-                jobs.push((chef, act, 0.0));
-            }
-        }
-        crate::hero::animate(dt, &mut jobs);
         self.update_music();
     }
 
