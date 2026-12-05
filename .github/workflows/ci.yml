@@ -21,6 +21,11 @@ on:
 
 permissions: {}
 
+# Comment and PR dispatch runs report the default ref and must not cancel a main release.
+concurrency:
+  group: store-ci-${{ (github.event_name == 'issue_comment' || inputs.pull_request_number != '') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   start:
     if: >-
@@ -58,6 +63,7 @@ jobs:
           ref: ${{ needs.start.outputs.head_sha || github.sha }}
           lfs: true
           persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: gizlet/os
@@ -120,6 +126,7 @@ jobs:
           ref: ${{ needs.start.outputs.head_sha || github.sha }}
           lfs: true
           persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -150,6 +157,7 @@ jobs:
           ref: ${{ needs.start.outputs.head_sha || github.sha }}
           lfs: true
           persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
       - uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021
         with:
           version: 7.0.1
@@ -198,12 +206,13 @@ jobs:
     needs: downloads
     if: >-
       !cancelled() && needs.downloads.result == 'success' && (
-        (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag'))
-        || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.pull_request_number == ''))
+        github.event_name == 'push'
+        || (github.event_name == 'workflow_dispatch' && inputs.pull_request_number == ''
+            && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')))
     permissions:
       contents: write
       id-token: write
-    uses: gizlet/.github/.github/workflows/store-release.yml@latest
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
     with:
       artifact-name: gizlet-distribution
       desktop-installers: true

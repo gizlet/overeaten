@@ -40,10 +40,12 @@ def mac_installer(work):
         shutil.copytree(arm / folder, resources / folder)
     run("lipo", "-create", arm / "bin/overeaten", intel / "bin/overeaten", "-output", executable)
     executable.chmod(0o755)
+    # Apple bundle versions use numeric components, even for a -dev.N distribution.
+    marketing_version, _, build_number = VERSION.partition("-dev.")
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(dict(CFBundleIdentifier=SPEC["id"], CFBundleName="Overeaten",
                            CFBundleExecutable="Overeaten", CFBundlePackageType="APPL",
-                           CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
+                           CFBundleShortVersionString=marketing_version, CFBundleVersion=build_number or VERSION,
                            NSHighResolutionCapable=True), stream)
     identity = os.getenv("MAC_SIGN_IDENTITY", "-")
     sign = ["codesign", "--force", "--sign", identity]
@@ -89,9 +91,9 @@ def play_installed(executable, work):
     print(f"Installed game rendered {width}×{height}, {len(data)} PNG bytes.")
 
 
-def test_mac(work):
+def test_mac(work, installer=MAC_FILE):
     mount = work / "volume"
-    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, MAC_FILE)
+    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, installer)
     try:
         run("ditto", mount / "Overeaten.app", work / "Overeaten.app")
     finally:
@@ -102,9 +104,9 @@ def test_mac(work):
     play_installed(binary, work)
 
 
-def test_windows(work):
+def test_windows(work, installer=WIN_FILE):
     installed = work / "installation"
-    run(WIN_FILE, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS", f"/DIR={installed}", timeout=120)
+    run(installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS", f"/DIR={installed}", timeout=120)
     try:
         play_installed(installed / "bin/overeaten.exe", work)
     finally:
@@ -115,6 +117,6 @@ def test_windows(work):
 if __name__ == "__main__":
     commands = {("installer", "macos"): mac_installer, ("installer", "windows"): windows_installer,
                 ("test-installer", "macos"): test_mac, ("test-installer", "windows"): test_windows}
-    action = commands[tuple(sys.argv[1:])]
+    action = commands[tuple(sys.argv[1:3])]
     with tempfile.TemporaryDirectory() as directory:
-        action(Path(directory))
+        action(Path(directory), *(Path(arg).resolve() for arg in sys.argv[3:]))

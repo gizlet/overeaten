@@ -1,16 +1,37 @@
 name: Play the published desktop release
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Current stable or dev tag to play (defaults to the latest stable release).
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$REQUESTED_TAG" ]]; then set -- "$REQUESTED_TAG"; fi
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName -- "$@")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
   play:
+    needs: resolve
+    env:
+      RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, platform: macos, pattern: '*.dmg' }
-          - { os: windows-2025, platform: windows, pattern: '*.exe' }
+          - { os: macos-26, platform: macos, ext: dmg }
+          - { os: windows-2025, platform: windows, ext: exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -21,14 +42,14 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: gizlet/macos
-          ref: dcd72638f3d9d116ef03da68e99ee880931ab202
+          ref: 896f52371c11586a107498e06d173cf1f27245f9
           path: macos-launcher
           persist-credentials: false
       - if: runner.os == 'Windows'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: gizlet/windows
-          ref: 49720de547c5d563987642712f450695e4b236a6
+          ref: 8af550f58796f779759efbccaa75c81e297c94da
           path: windows-launcher
           persist-credentials: false
       - if: runner.os == 'Windows'
@@ -44,13 +65,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET_PATTERN: ${{ matrix.pattern }}
+          EXT: ${{ matrix.ext }}
           OVEREATEN_HEADLESS_CHECK: ${{ runner.os == 'macOS' && '1' || '0' }}
         run: |
-          tag=$("${PYTHON:-python3}" -c 'import tomllib; print("v"+tomllib.load(open("gizlet.toml","rb"))["version"])')
-          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-          gh release download "$tag" --pattern "$ASSET_PATTERN" --dir dist
-          ./scripts/dev.sh test-installer "${{ matrix.platform }}"
+          gh release download "$RELEASE_TAG" --pattern "*.$EXT" --dir dist
+          ./scripts/dev.sh test-installer "${{ matrix.platform }}" dist/*."$EXT"
       - if: runner.os == 'macOS'
         run: swift run --package-path tests/mac-store StorePlaytest "$RELEASE_TAG"
         env:

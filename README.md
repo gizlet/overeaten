@@ -135,9 +135,15 @@ Press FN to quit. On the handheld, the 3D scene renders once at 480×360 and sca
 
 ## Release
 
-Change `version` in `gizlet.toml` and merge to `main`. CI tests and builds the
-ARM64 package, creates `v<version>`, publishes a GitHub Release, and waits for
-Gizlet Store validation. Rerun the original CI run to retry a failed release.
+Keep `version` in `gizlet.toml` at the next stable version. Every push to `main`
+creates a GitHub pre-release tagged `v<version>-dev.<run number>` for the Store's
+dev channel. To publish a stable release, tag a commit on `main` with `v<version>`,
+then raise the patch version for the next development cycle. Both channels include
+all five `.gzl` packages and the standalone macOS and Windows installers. PR builds
+test the same packages and installers without publishing.
+
+Run **Play the published desktop release** to check the latest stable release, or
+give it the current dev tag to test that channel's installers and Store packages.
 
 ## Layout
 

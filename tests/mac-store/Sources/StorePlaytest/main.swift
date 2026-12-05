@@ -9,7 +9,8 @@ let library = AppLibrary(root: DataRoot(url: root))
 let store = StoreInstaller(library: library, client: StoreClient())
 let app: InstalledApp
 do {
-    app = try await store.install(repo: "github.com/gizlet/overeaten", isRunning: { @Sendable _ in false }, progress: { _, _ in })
+    let channel: StoreChannel = tag.contains("-dev.") ? .dev : .stable
+    app = try await store.install(repo: "github.com/gizlet/overeaten", channel: channel, isRunning: { @Sendable _ in false }, progress: { _, _ in })
 } catch {
     FileHandle.standardError.write(Data("Store install failed: \(error)\n".utf8))
     exit(1)

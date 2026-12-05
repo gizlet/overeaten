@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
           lfs: true
           ref: ${{ inputs.revision }}
+      - uses: gizlet/.github/.github/actions/version@latest
       - if: runner.os == 'Windows'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:

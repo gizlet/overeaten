@@ -15,12 +15,14 @@ try
     var profile = profiles.Current("Playtest");
     var store = new StoreClient(http, target);
     var detail = await store.GizletAsync("github.com/gizlet/overeaten");
-    var offer = await store.InstallAsync(detail);
+    var channel = args[0].Contains("-dev.") ? ReleaseChannel.Dev : ReleaseChannel.Stable;
+    var offer = await store.InstallAsync(detail, channel);
     if (offer.Tag != args[0] || offer.Id != "io.gizlet.overeaten")
         throw new InvalidDataException($"Unexpected Store offer {offer.Id} {offer.Tag}");
     var package = await store.DownloadAsync(offer.Package!, layout.Downloads);
     var library = new AppLibrary(layout, target);
-    var app = library.Install(package, new AppOrigin(offer.Repo, offer.RepositoryId, offer.Tag), _ => false);
+    var origin = new AppOrigin(offer.Repo, offer.RepositoryId, offer.Tag) { Channel = channel.Name() };
+    var app = library.Install(package, origin, _ => false);
     var renderer = Environment.GetEnvironmentVariable("GIZLET_GL");
     if (renderer != null)
         foreach (var dll in Directory.GetFiles(renderer, "*.dll"))
