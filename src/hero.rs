@@ -249,6 +249,29 @@ impl Hero {
             }
             let tex = tex.ok_or_else(|| format!("{name}.glb has no textured body"))?;
             ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
+            if crate::mesh::handheld_lod() {
+                let nv = pos.len() / 3;
+                let groups: Vec<u16> = (0..nv)
+                    .map(|v| {
+                        let mut best = 0usize;
+                        for k in 1..4 {
+                            if w[v * 4 + k] > w[v * 4 + best] {
+                                best = k;
+                            }
+                        }
+                        ids[v * 4 + best] as u16
+                    })
+                    .collect();
+                let kept = crate::mesh::simplify(&mut pos, &mut nrm, &mut uv, &mut col, &mut idx, &groups, 0.42, 0.80);
+                let mut new_ids = Vec::with_capacity(kept.len() * 4);
+                let mut new_w = Vec::with_capacity(kept.len() * 4);
+                for &old in &kept {
+                    new_ids.extend_from_slice(&ids[old * 4..old * 4 + 4]);
+                    new_w.extend_from_slice(&w[old * 4..old * 4 + 4]);
+                }
+                ids = new_ids;
+                w = new_w;
+            }
             let ys = pos.chunks(3).map(|p| p[1]);
             let (foot, top) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
             // The belly: vertices bound to the hips, spine and chest, in the
@@ -374,6 +397,12 @@ impl Hero {
         self.rig.advance(dt, act);
         self.rig.pose(belly);
         self.upload();
+    }
+
+    /// Advances the animation clock without skinning or uploading (used to run
+    /// background idle figures at 30 Hz without drifting their animation time).
+    pub fn advance_only(&mut self, dt: f32, act: Act) {
+        self.rig.advance(dt, act);
     }
 
     /// Puts what the rig skinned into the buffer the GPU is not reading.
@@ -509,27 +538,49 @@ impl Rig {
 
     fn skin(&mut self, belly: f32) {
         let p = &self.palette;
+        let has_belly = belly > 0.0;
         for v in 0..self.bind_pos.len() / 3 {
-            let x = self.bind_pos[v * 3] + self.belly[v * 3] * belly;
-            let y = self.bind_pos[v * 3 + 1];
-            let z = self.bind_pos[v * 3 + 2] + self.belly[v * 3 + 2] * belly;
-            let (nx, ny, nz) = (self.bind_nrm[v * 3], self.bind_nrm[v * 3 + 1], self.bind_nrm[v * 3 + 2]);
-            let (mut o, mut n) = ([0.0f32; 3], [0.0f32; 3]);
-            for k in 0..4 {
-                let w = self.wts[v * 4 + k];
-                if w == 0.0 {
-                    continue;
-                }
-                let b = self.bone_ids[v * 4 + k] as usize * 4;
+            let v3 = v * 3;
+            let x = if has_belly { self.bind_pos[v3] + self.belly[v3] * belly } else { self.bind_pos[v3] };
+            let y = self.bind_pos[v3 + 1];
+            let z = if has_belly { self.bind_pos[v3 + 2] + self.belly[v3 + 2] * belly } else { self.bind_pos[v3 + 2] };
+            let (nx, ny, nz) = (self.bind_nrm[v3], self.bind_nrm[v3 + 1], self.bind_nrm[v3 + 2]);
+            let v4 = v * 4;
+            let (w0, w1, w2, w3) = (self.wts[v4], self.wts[v4 + 1], self.wts[v4 + 2], self.wts[v4 + 3]);
+            let (o, n) = if w1 == 0.0 && w2 == 0.0 && w3 == 0.0 && w0 != 0.0 {
+                let b = self.bone_ids[v4] as usize * 4;
                 let (c0, c1, c2, c3) = (p[b], p[b + 1], p[b + 2], p[b + 3]);
-                for r in 0..3 {
-                    o[r] += w * (c0[r] * x + c1[r] * y + c2[r] * z + c3[r]);
-                    n[r] += w * (c0[r] * nx + c1[r] * ny + c2[r] * nz);
+                (
+                    [
+                        w0 * (c0[0] * x + c1[0] * y + c2[0] * z + c3[0]),
+                        w0 * (c0[1] * x + c1[1] * y + c2[1] * z + c3[1]),
+                        w0 * (c0[2] * x + c1[2] * y + c2[2] * z + c3[2]),
+                    ],
+                    [
+                        w0 * (c0[0] * nx + c1[0] * ny + c2[0] * nz),
+                        w0 * (c0[1] * nx + c1[1] * ny + c2[1] * nz),
+                        w0 * (c0[2] * nx + c1[2] * ny + c2[2] * nz),
+                    ],
+                )
+            } else {
+                let (mut o, mut n) = ([0.0f32; 3], [0.0f32; 3]);
+                for k in 0..4 {
+                    let w = self.wts[v4 + k];
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let b = self.bone_ids[v4 + k] as usize * 4;
+                    let (c0, c1, c2, c3) = (p[b], p[b + 1], p[b + 2], p[b + 3]);
+                    for r in 0..3 {
+                        o[r] += w * (c0[r] * x + c1[r] * y + c2[r] * z + c3[r]);
+                        n[r] += w * (c0[r] * nx + c1[r] * ny + c2[r] * nz);
+                    }
                 }
-            }
-            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-            self.out_pos[v * 3..v * 3 + 3].copy_from_slice(&o);
-            self.out_nrm[v * 3..v * 3 + 3].copy_from_slice(&[n[0] / l, n[1] / l, n[2] / l]);
+                (o, n)
+            };
+            let inv_l = 1.0 / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+            self.out_pos[v3..v3 + 3].copy_from_slice(&o);
+            self.out_nrm[v3..v3 + 3].copy_from_slice(&[n[0] * inv_l, n[1] * inv_l, n[2] * inv_l]);
         }
         self.fresh = true;
     }

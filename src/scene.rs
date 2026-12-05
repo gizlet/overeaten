@@ -29,11 +29,17 @@ fn stadium(b: &crate::level::Belt) -> Stadium {
 }
 
 const WHITE: Color = rgb(0xFFFFFF);
-const LIGHT_CELL: f32 = 0.5;
 
 /// Places a model from the pack: on `at`, turned by `yaw`, scaled.
 fn put(batch: &mut Batch, a: &Assets, name: &str, at: V3, yaw: f32, s: f32, tint: Color) {
-    let prop = a.prop(name);
+    put_prop(batch, a.prop(name), at, yaw, s, tint);
+}
+
+fn put_lod(batch: &mut Batch, a: &Assets, name: &str, at: V3, yaw: f32, s: f32, tint: Color) {
+    put_prop(batch, a.prop_lod(name), at, yaw, s, tint);
+}
+
+fn put_prop(batch: &mut Batch, prop: &crate::assets::Prop, at: V3, yaw: f32, s: f32, tint: Color) {
     let m = M4::scale(s, s, s).then(&M4::yaw(yaw)).then(&M4::translate(at));
     for p in &prop.parts {
         let b = batch.get(p.tex.unwrap_or(PLAIN), p.pos.len() / 3);
@@ -96,6 +102,7 @@ impl Scene {
         xs.dedup();
         zs.dedup();
         let tile = 1.6;
+        let light_cell = if l.dark > 0.0 { 0.65 } else { 1.0 };
         for i in 0..xs.len() - 1 {
             for j in 0..zs.len() - 1 {
                 let (x0, x1, z0, z1) = (xs[i], xs[i + 1], zs[j], zs[j + 1]);
@@ -105,19 +112,19 @@ impl Scene {
                 }
                 let t = |x: f32, z: f32| (x / tile, z / tile);
                 let corners = [v3(x0, 0.0, z1), v3(x1, 0.0, z1), v3(x1, 0.0, z0), v3(x0, 0.0, z0)];
-                let (cols, rows) = Builder::grid_size(&corners, LIGHT_CELL);
+                let (cols, rows) = Builder::grid_size(&corners, light_cell);
                 st.get(floor_tex, (cols + 1) * (rows + 1)).quad_grid(
                     corners,
                     [t(x0, z1), t(x1, z1), t(x1, z0), t(x0, z0)],
                     WHITE,
-                    LIGHT_CELL,
+                    light_cell,
                 );
             }
         }
         if l.deck {
             Self::deck(&mut st, a, &l);
         } else {
-            Self::walls(&mut st, &mut glow, a, plaster, wood);
+            Self::walls(&mut st, &mut glow, a, plaster, wood, light_cell);
         }
         Self::kitchen(&mut st, a, &l);
 
@@ -187,7 +194,7 @@ impl Scene {
                     let c = V2::new(x + rw / 2.0, y + rh / 2.0);
                     let floor = l.floor_at(c);
                     put(&mut st, a, "table_low", w(c, floor), 0.0, 0.5, WHITE);
-                    put(&mut st, a, "bowl_small", w(c, floor + 26.0), 0.0, 0.3, WHITE);
+                    put_lod(&mut st, a, "bowl_small", w(c, floor + 26.0), 0.0, 0.3, WHITE);
                 }
                 (P::Crates, Shape::Rect { x, y, w: rw, h: rh }) => {
                     let c = V2::new(x + rw / 2.0, y + rh / 2.0);
@@ -318,7 +325,7 @@ impl Scene {
         };
         let ring = {
             let mut b = Builder::default();
-            let n = 32;
+            let n = 20;
             for i in 0..n {
                 let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
                 let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
@@ -330,8 +337,8 @@ impl Scene {
         let hat = {
             let mut b = Builder::default();
             let white = rgb(0xFBFAF6);
-            b.cylinder(v3(0.0, 0.0, 0.0), 0.27, 0.16, 20, white, white);
-            b.cylinder(v3(0.0, 0.15, 0.0), 0.33, 0.2, 20, white, white);
+            b.cylinder(v3(0.0, 0.0, 0.0), 0.27, 0.16, 12, white, white);
+            b.cylinder(v3(0.0, 0.15, 0.0), 0.33, 0.2, 12, white, white);
             b.upload(false)
         };
         Scene {
@@ -354,7 +361,7 @@ impl Scene {
         }
     }
 
-    fn walls(st: &mut Batch, glow: &mut Batch, a: &Assets, plaster: usize, wood: usize) {
+    fn walls(st: &mut Batch, glow: &mut Batch, a: &Assets, plaster: usize, wood: usize, light_cell: f32) {
         let (x0, z0, x1, z1) = (ROOM.0 / 100.0, ROOM.1 / 100.0, ROOM.2 / 100.0, ROOM.3 / 100.0);
         let h = 3.0;
         let cream = rgb(0xF6EAD6);
@@ -365,9 +372,9 @@ impl Scene {
             ([v3(x1, 0.0, z0), v3(x1, 0.0, z1), v3(x1, h, z1), v3(x1, h, z0)], z0, z1),
         ];
         for (corners, start, end) in walls {
-            let (cols, rows) = Builder::grid_size(&corners, LIGHT_CELL);
+            let (cols, rows) = Builder::grid_size(&corners, light_cell);
             let uv = [(start / 2.0, 0.0), (end / 2.0, 0.0), (end / 2.0, h / 2.0), (start / 2.0, h / 2.0)];
-            st.get(plaster, (cols + 1) * (rows + 1)).quad_grid(corners, uv, cream, LIGHT_CELL);
+            st.get(plaster, (cols + 1) * (rows + 1)).quad_grid(corners, uv, cream, light_cell);
         }
         // Wood below, and a top beam.
         let wb = st.get(wood, 400);
@@ -469,13 +476,14 @@ impl Scene {
         }
         // Round trees on the lawns.
         let trees = [(-1.6, 0.8), (-2.2, 4.6), (-1.4, 8.4), (-3.0, 11.0), (16.6, 1.2), (17.2, 5.0), (16.4, 8.8), (18.0, 11.4), (-4.4, 2.6), (19.2, 3.4), (-4.6, 7.0), (19.4, 7.6)];
+        let (trunk_s, crown_s) = if crate::mesh::handheld_lod() { (6, 6) } else { (8, 9) };
         for (i, (x, z)) in trees.iter().enumerate() {
             let s = 0.85 + (i as f32 * 1.7).sin().abs() * 0.35;
             let tb = st.get(PLAIN, 400);
-            tb.cylinder(v3(*x, 0.0, *z), 0.14 * s, 1.0 * s, 8, rgb(0x7A5236), rgb(0x7A5236));
+            tb.cylinder(v3(*x, 0.0, *z), 0.14 * s, 1.0 * s, trunk_s, rgb(0x7A5236), rgb(0x7A5236));
             let greens = [rgb(0x4F8F3E), rgb(0x5FA348), rgb(0x73B957)];
             for (k, (r, y, hh)) in [(0.95, 0.9, 0.55), (0.75, 1.45, 0.45), (0.45, 1.9, 0.35)].iter().enumerate() {
-                tb.cylinder(v3(*x, y * s, *z), r * s, hh * s, 9, greens[k], greens[(k + 1).min(2)]);
+                tb.cylinder(v3(*x, y * s, *z), r * s, hh * s, crown_s, greens[k], greens[(k + 1).min(2)]);
             }
         }
     }
@@ -573,15 +581,16 @@ impl Scene {
         s.wall(sb, -bw - 0.025, top - 0.01, top + 0.012, WHITE, true, 0.5);
         // On the shelf: chopping boards, sushi ready to go, bowls and soy.
         let sz = s.r + (shelf + lip) / 2.0;
-        let n = ((s.half * 2.0) / 0.45).floor().max(1.0) as i32;
+        let step = if crate::mesh::handheld_lod() { 0.85 } else { 0.45 };
+        let n = ((s.half * 2.0) / step).floor().max(1.0) as i32;
         for k in 0..=n {
             let x = s.cx - s.half + k as f32 * (s.half * 2.0) / n as f32;
             for (side, z) in [(0, s.cz - sz), (1, s.cz + sz)] {
                 let at = v3(x, work, z);
                 match (k + side * 2) % 4 {
                     0 => st.get(wood, 24).cuboid(at + v3(-0.11, 0.0, -0.05), at + v3(0.11, 0.022, 0.05), rgb(0xF0D2A2), 0.4, true),
-                    1 => put(st, a, DISHES[(k + side) as usize % EVERYDAY].model, at, FRAC_PI_2, 0.22, WHITE),
-                    2 => put(st, a, "bowl_small", at, 0.0, 0.2, WHITE),
+                    1 => put_lod(st, a, DISHES[(k + side) as usize % EVERYDAY].model, at, FRAC_PI_2, 0.22, WHITE),
+                    2 => put_lod(st, a, "bowl_small", at, 0.0, 0.2, WHITE),
                     _ => put(st, a, "soy", at, k as f32, 1.0, WHITE),
                 }
             }
@@ -626,7 +635,7 @@ impl Scene {
             if k % 2 == 0 {
                 put(st, a, "soy", at, yaw + FRAC_PI_2, 0.8, WHITE);
             } else {
-                put(st, a, "bowl_small", at, yaw, 0.16, WHITE);
+                put_lod(st, a, "bowl_small", at, yaw, 0.16, WHITE);
             }
         }
     }
@@ -683,70 +692,203 @@ impl Scene {
             let p = w(r.player.pos, r.layout.floor_at(r.player.pos) + 150.0);
             light.add_light(self.root.point(p), 2.6, rgb(0xFFC27A));
         }
+
+        let reach = r.reachable();
+        let plate_prop = a.prop_lod("plate");
+        let plate_w = plate_prop.size().x.max(0.01);
+        let plate_h = plate_prop.size().y;
+        let mut items: Vec<(V3, f32, f32, usize, bool, bool)> = Vec::new();
+        if !crate::prof::skip("plates") && !r.plates.is_empty() {
+            items.reserve(r.plates.len());
+            for (i, p) in r.plates.iter().enumerate() {
+                let b = &r.layout.belts[p.belt];
+                let (at, n) = b.point(p.s);
+                let tangent = V2::new(-n.y, n.x) * b.dir;
+                let yaw = tangent.x.atan2(tangent.y);
+                let mut h = b.top() + 0.6;
+                let mut s = ON_BELT;
+                if p.age < 0.35 {
+                    let k = p.age / 0.35;
+                    h += (1.0 - k) * 45.0;
+                    s *= 0.7 + 0.3 * k;
+                }
+                if p.leaving > 0.0 {
+                    s *= 1.0 - p.leaving;
+                    h -= p.leaving * 10.0;
+                }
+                items.push((w(at, h), yaw, s, p.dish, r.visible(p), Some(i) == reach));
+            }
+        }
+
+        let floor = r.layout.floor_at(r.player.pos);
+        let feet = w(r.player.pos, floor);
         gl.light(&light, self.cam.eye);
         if !crate::prof::skip("room") {
-            self.draw_statics(gl);
+            gl.with_lit(|| self.draw_statics(gl));
         }
         render::blend_alpha(|| {
             if crate::prof::skip("shadows") {
                 return;
             }
-            for &m in &self.shade {
-                gl.draw(m, None, &self.root, &Look::default());
-            }
+            gl.with_lit(|| {
+                for &m in &self.shade {
+                    gl.draw(m, None, &self.root, &Look::default());
+                }
+            });
+            let mut ellipses = Vec::with_capacity(r.layout.obstacles.len() + 1);
             for o in &r.layout.obstacles {
                 if let Shape::Circle { x, y, r: rad } = o.shape {
-                    gl.shadow(self.root.point(w(V2::new(x, y), 0.0)), rad / 100.0 * 1.5, rad / 100.0 * 1.3, 0.7);
+                    ellipses.push((self.root.point(w(V2::new(x, y), 0.0)), rad / 100.0 * 1.5, rad / 100.0 * 1.3, 0.7));
+                }
+            }
+            ellipses.push((self.root.point(feet), 0.42, 0.32, 0.9));
+            gl.shadows(&ellipses);
+        });
+        // Opaque moving scene elements share one bound `lit` shader scope with VAO & texture caching.
+        gl.with_lit(|| {
+            for (i, &(m, dir)) in self.belts.iter().enumerate() {
+                let shift = -r.belt_travel[i] / 100.0 / 0.25 * dir;
+                gl.draw(m, Some(a.texture(a.made.slats)), &self.root, &Look { uv_shift: (shift, 0.0), ..Look::default() });
+            }
+            for &m in &self.water {
+                let look = Look { uv_shift: (t * 0.04, t * 0.025), emissive: 0.15, ..Look::default() };
+                gl.draw(m, Some(a.texture(a.made.water)), &self.root, &look);
+            }
+            for d in &r.layout.doors {
+                let b = &r.layout.belts[d.belt];
+                let k = d.closed(r.t);
+                let y = d.y(b) / 100.0;
+                let (x0, x1) = (d.x0 / 100.0, d.x1 / 100.0);
+                let half = (x1 - x0) / 2.0;
+                for (i, rest) in [(0, x0 - half), (1, x1)] {
+                    let shut = if i == 0 { x0 } else { x0 + half };
+                    let x = rest + (shut - rest) * k;
+                    let m = M4::scale(half, 1.25, 1.0).then(&M4::translate(v3(x, 0.05, y))).then(&self.root);
+                    gl.draw(self.door_panel, Some(a.texture(a.made.paper)), &m, &Look { tint: (rgb(0xFFF4DE), 0.15), ..Look::default() });
+                }
+            }
+            // A chef works inside each belt and reaches out as a plate goes on.
+            if let Some(c) = chef.filter(|_| !crate::prof::skip("chef")) {
+                for b in &r.layout.belts {
+                    let at = if b.ring { V2::new(b.cx, b.cy - b.r - RIM - 55.0) } else { V2::new(b.cx, b.cy) };
+                    let cfeet = w(at, b.floor);
+                    let cm = c.place(cfeet, 0.0, 1.62).then(&self.root);
+                    c.draw(gl, &cm, &Look { rim: 0.4, ..Look::default() }, None);
+                    let hat = M4::translate(cfeet + v3(0.0, 1.47, 0.0)).then(&self.root);
+                    gl.draw(self.hat, None, &hat, &Look::default());
                 }
             }
         });
-        // Belts: the slats move along under a scrolling texture.
-        for (i, &(m, dir)) in self.belts.iter().enumerate() {
-            let shift = -r.belt_travel[i] / 100.0 / 0.25 * dir;
-            gl.draw(m, Some(a.texture(a.made.slats)), &self.root, &Look { uv_shift: (shift, 0.0), ..Look::default() });
-        }
-        for &m in &self.water {
-            let look = Look { uv_shift: (t * 0.04, t * 0.025), emissive: 0.15, ..Look::default() };
-            gl.draw(m, Some(a.texture(a.made.water)), &self.root, &look);
-        }
-        // Doors: two paper screens meeting in the middle when shut.
-        for d in &r.layout.doors {
-            let b = &r.layout.belts[d.belt];
-            let k = d.closed(r.t);
-            let y = d.y(b) / 100.0;
-            let (x0, x1) = (d.x0 / 100.0, d.x1 / 100.0);
-            let half = (x1 - x0) / 2.0;
-            for (i, rest) in [(0, x0 - half), (1, x1)] {
-                let shut = if i == 0 { x0 } else { x0 + half };
-                let x = rest + (shut - rest) * k;
-                let m = M4::scale(half, 1.25, 1.0).then(&M4::translate(v3(x, 0.05, y))).then(&self.root);
-                gl.draw(self.door_panel, Some(a.texture(a.made.paper)), &m, &Look { tint: (rgb(0xFFF4DE), 0.15), ..Look::default() });
+        // Hardware-instanced belt plates (1 draw call for all lit plates, 1 for all dark plates)
+        // and belt sushi (at most 1 draw per dish type per lit/dark state), with golden fallback.
+        if !items.is_empty() {
+            let mut plate_lit: Vec<(V3, f32, f32, Color)> = Vec::with_capacity(items.len());
+            let mut plate_dark: Vec<(V3, f32, f32, Color)> = Vec::new();
+            let mut sushi_lit: [Vec<(V3, f32, f32, Color)>; DISHES.len()] = Default::default();
+            let mut sushi_dark: [Vec<(V3, f32, f32, Color)>; DISHES.len()] = Default::default();
+            let mut any_extra = false;
+            for &(at, yaw, s, dish, seen, _) in &items {
+                let hue = DISHES[dish].hue;
+                let golden = hue == Hue::Gold;
+                let ps = PLATE / plate_w * s;
+                if golden {
+                    any_extra = true;
+                } else if seen {
+                    plate_lit.push((at, ps, yaw, rgb(hue.plate())));
+                } else {
+                    plate_dark.push((at, ps, yaw, rgb(hue.plate())));
+                }
+                let top = at + v3(0.0, plate_h * ps, 0.0);
+                if dish == GOLDEN {
+                    any_extra = true;
+                } else {
+                    let prop = a.prop_lod(DISHES[dish].model);
+                    let size = prop.size();
+                    let k = FOOD / size.x.max(size.z).max(0.01) * s;
+                    if seen {
+                        sushi_lit[dish].push((top, k, yaw + FRAC_PI_2, WHITE));
+                    } else {
+                        sushi_dark[dish].push((top, k, yaw + FRAC_PI_2, WHITE));
+                    }
+                }
+            }
+            let plate_tex = plate_prop.meshes.first().and_then(|&(_, t)| t.map(|i| a.texture(i)));
+            let plate_lit_ok = if !plate_lit.is_empty() && plate_prop.meshes.len() == 1 {
+                gl.draw_instanced_group(
+                    &[(plate_prop.meshes[0].0, V3::default(), &plate_lit)],
+                    plate_tex,
+                    &self.root,
+                    &Look { rim: 0.2, ..Look::default() },
+                )
+            } else {
+                plate_lit.is_empty()
+            };
+            let plate_dark_ok = if !plate_dark.is_empty() && plate_prop.meshes.len() == 1 {
+                gl.draw_instanced_group(
+                    &[(plate_prop.meshes[0].0, V3::default(), &plate_dark)],
+                    plate_tex,
+                    &self.root,
+                    &Look { tint: (rgb(0x0C0B14), 0.82), rim: 0.2, ..Look::default() },
+                )
+            } else {
+                plate_dark.is_empty()
+            };
+            let sushi_tex = Some(a.texture(a.tex("sushi")));
+            let draw_sushi_bins = |bins: &[Vec<(V3, f32, f32, Color)>; DISHES.len()], look: &Look| -> bool {
+                let mut entries: Vec<(Mesh, V3, &[(V3, f32, f32, Color)])> = Vec::with_capacity(DISHES.len());
+                for (dish_id, bin) in bins.iter().enumerate() {
+                    if bin.is_empty() {
+                        continue;
+                    }
+                    let prop = a.prop_lod(DISHES[dish_id].model);
+                    if let Some(&(mesh, _)) = prop.meshes.first() {
+                        let off = v3(-(prop.lo.x + prop.hi.x) / 2.0, -prop.lo.y, -(prop.lo.z + prop.hi.z) / 2.0);
+                        entries.push((mesh, off, bin.as_slice()));
+                    }
+                }
+                entries.is_empty() || gl.draw_instanced_group(&entries, sushi_tex, &self.root, look)
+            };
+            let sushi_lit_ok = draw_sushi_bins(&sushi_lit, &Look { rim: 0.5, ..Look::default() });
+            let sushi_dark_ok = draw_sushi_bins(&sushi_dark, &Look { tint: (rgb(0x0C0B14), 0.85), rim: 0.5, ..Look::default() });
+            if !plate_lit_ok || !plate_dark_ok || !sushi_lit_ok || !sushi_dark_ok || any_extra {
+                gl.with_lit(|| {
+                    for &(at, yaw, s, dish, seen, _) in &items {
+                        let hue = DISHES[dish].hue;
+                        let golden = hue == Hue::Gold;
+                        let need_plate = golden || (seen && !plate_lit_ok) || (!seen && !plate_dark_ok);
+                        if need_plate {
+                            let ps = PLATE / plate_w * s;
+                            let m = M4::scale(ps, ps, ps).then(&M4::yaw(yaw)).then(&M4::translate(at)).then(&self.root);
+                            let look = Look {
+                                color: rgb(hue.plate()),
+                                tint: if seen { (rgb(0), 0.0) } else { (rgb(0x0C0B14), 0.82) },
+                                emissive: if golden { 0.35 + 0.25 * (t * 5.0).sin() } else { 0.0 },
+                                rim: if golden { 1.0 } else { 0.2 },
+                                ..Look::default()
+                            };
+                            for &(mesh, tex) in &plate_prop.meshes {
+                                gl.draw(mesh, tex.map(|i| a.texture(i)), &m, &look);
+                            }
+                        }
+                        let need_sushi = dish == GOLDEN || (seen && !sushi_lit_ok) || (!seen && !sushi_dark_ok);
+                        if need_sushi {
+                            let ps = PLATE / plate_w * s;
+                            let top = at + v3(0.0, plate_h * ps, 0.0);
+                            food_at_prop(gl, &self.root, top, yaw, s, dish, seen, t, false, a.prop_lod(DISHES[dish].model));
+                        }
+                    }
+                });
             }
         }
-        // Plates.
-        let reach = r.reachable();
-        for (i, p) in r.plates.iter().enumerate().filter(|_| !crate::prof::skip("plates")) {
-            let b = &r.layout.belts[p.belt];
-            let (at, n) = b.point(p.s);
-            let tangent = V2::new(-n.y, n.x) * b.dir;
-            let yaw = tangent.x.atan2(tangent.y);
-            let mut h = b.top() + 0.6;
-            let mut s = ON_BELT;
-            if p.age < 0.35 {
-                let k = p.age / 0.35;
-                h += (1.0 - k) * 45.0;
-                s *= 0.7 + 0.3 * k;
-            }
-            if p.leaving > 0.0 {
-                s *= 1.0 - p.leaving;
-                h -= p.leaving * 10.0;
-            }
-            let seen = r.visible(p);
-            self.plate(gl, w(at, h), yaw, s, p.dish, seen, t, Some(i) == reach);
+        if let Some(&(at, _, _, _, _, _)) = items.iter().find(|x| x.5) {
+            let pulse = 0.5 + 0.5 * (t * 7.0).sin();
+            let rr = (0.25 + 0.015 * pulse) * ON_BELT;
+            let m = M4::scale(rr, 1.0, rr).then(&M4::translate(at + v3(0.0, 0.006, 0.0))).then(&self.root);
+            render::blend_alpha(|| {
+                gl.draw(self.ring, None, &m, &Look { color: rgb(0xFFD54A), emissive: 1.4, ..Look::default() });
+            });
         }
-        // The visitor.
-        let floor = r.layout.floor_at(r.player.pos);
-        let feet = w(r.player.pos, floor);
+        // The visitor (outline uses the ink shader, then lit body).
         let hd = r.hero_def();
         let placement = hero.place(feet, r.player.yaw, hd.height);
         let m = placement.then(&self.root);
@@ -757,21 +899,7 @@ impl Scene {
             rim: 0.6,
             ..Look::default()
         };
-        render::blend_alpha(|| gl.shadow(self.root.point(feet), 0.42, 0.32, 0.9));
         hero.draw(gl, &m, &look, (!crate::prof::skip("outline")).then_some(1.6));
-        // A chef works inside each belt and reaches out as a plate goes on.
-        if let Some(c) = chef.filter(|_| !crate::prof::skip("chef")) {
-            for b in &r.layout.belts {
-                // In a loop round the room the chef stands in the kitchen,
-                // behind the far straight.
-                let at = if b.ring { V2::new(b.cx, b.cy - b.r - RIM - 55.0) } else { V2::new(b.cx, b.cy) };
-                let feet = w(at, b.floor);
-                let cm = c.place(feet, 0.0, 1.62).then(&self.root);
-                c.draw(gl, &cm, &Look { rim: 0.4, ..Look::default() }, None);
-                let hat = M4::translate(feet + v3(0.0, 1.47, 0.0)).then(&self.root);
-                gl.draw(self.hat, None, &hat, &Look::default());
-            }
-        }
         if let Some(e) = &r.player.eating {
             if e.t < crate::rules::RULES.bite_s {
                 let hand = placement.point(hero.hand_pos);
@@ -799,22 +927,8 @@ impl Scene {
             for (bi, b) in r.layout.belts.iter().enumerate() {
                 let (at, _) = b.point(b.serve_s());
                 let p = self.root.point(w(at, b.top() + 105.0 + (t * 2.0).sin() * 4.0));
-                food_at(gl, &M4::ID, p, t, 0.85, r.next_dish[bi], true, t, true);
+                food_at_prop(gl, &M4::ID, p, t, 0.85, r.next_dish[bi], true, t, true, a.prop_lod(DISHES[r.next_dish[bi]].model));
             }
-        }
-    }
-
-    /// A plate with its sushi.
-    #[allow(clippy::too_many_arguments)]
-    pub fn plate(&self, gl: &Gl, at: V3, yaw: f32, s: f32, dish: usize, seen: bool, t: f32, near: bool) {
-        plate_at(gl, &self.root, at, yaw, s, Some(dish), DISHES[dish].hue, seen, t);
-        if near {
-            let pulse = 0.5 + 0.5 * (t * 7.0).sin();
-            let rr = (0.25 + 0.015 * pulse) * ON_BELT;
-            let m = M4::scale(rr, 1.0, rr).then(&M4::translate(at + v3(0.0, 0.006, 0.0))).then(&self.root);
-            render::blend_alpha(|| {
-                gl.draw(self.ring, None, &m, &Look { color: rgb(0xFFD54A), emissive: 1.4, ..Look::default() });
-            });
         }
     }
 }
@@ -852,11 +966,27 @@ pub fn plate_at(gl: &Gl, root: &M4, at: V3, yaw: f32, s: f32, dish: Option<usize
     }
 }
 
-/// A piece of sushi standing on `at`, placed under `root`.
+/// A piece of sushi standing on `at`, placed under `root` (full detail, used by portraits).
 #[allow(clippy::too_many_arguments)]
 pub fn food_at(gl: &Gl, root: &M4, at: V3, yaw: f32, s: f32, dish: usize, seen: bool, t: f32, ghost: bool) {
     let a = assets::get();
-    let prop = a.prop(DISHES[dish].model);
+    food_at_prop(gl, root, at, yaw, s, dish, seen, t, ghost, a.prop(DISHES[dish].model));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn food_at_prop(
+    gl: &Gl,
+    root: &M4,
+    at: V3,
+    yaw: f32,
+    s: f32,
+    dish: usize,
+    seen: bool,
+    t: f32,
+    ghost: bool,
+    prop: &crate::assets::Prop,
+) {
+    let a = assets::get();
     let size = prop.size();
     let k = FOOD / size.x.max(size.z).max(0.01) * s;
     let m = M4::translate(v3(-(prop.lo.x + prop.hi.x) / 2.0, -prop.lo.y, -(prop.lo.z + prop.hi.z) / 2.0))

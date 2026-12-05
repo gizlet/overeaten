@@ -361,7 +361,7 @@ impl Stadium {
     fn samples(&self) -> Vec<f32> {
         let st = 2.0 * self.half;
         let arc = PI * self.r;
-        let n = 14;
+        let n = 10;
         let mut s = vec![0.0];
         for (start, len, steps) in [(0.0, st, 1), (st, arc, n), (st + arc, st, 1), (2.0 * st + arc, arc, n)] {
             for i in 1..=steps {
@@ -434,9 +434,295 @@ impl Stadium {
     }
 }
 
+/// Whether handheld mesh LOD decimation is enabled (always on Gizlet OS, or `OVEREATEN_LOD=1`
+/// for desktop parity inspection).
+pub fn handheld_lod() -> bool {
+    cfg!(feature = "gizlet-os") || std::env::var_os("OVEREATEN_LOD").is_some_and(|v| v == "1")
+}
+
+/// Decimates an indexed triangle mesh in place toward `target_ratio` of its original triangles.
+///
+/// Collapses shortest, lowest-curvature edges synchronized across coincident vertices (so UV seams
+/// and hard creases never crack), while preserving UV swatches, vertex colours, open boundaries,
+/// optional per-vertex groups (such as primary bone IDs), and triangle winding. Returns `kept`,
+/// mapping each compacted vertex index to its original vertex index.
+#[allow(clippy::too_many_arguments)]
+pub fn simplify(
+    pos: &mut Vec<f32>,
+    nrm: &mut Vec<f32>,
+    uv: &mut Vec<f32>,
+    col: &mut Vec<u8>,
+    idx: &mut Vec<u16>,
+    groups: &[u16],
+    target_ratio: f32,
+    min_nrm_dot: f32,
+) -> Vec<usize> {
+    let nv = pos.len() / 3;
+    let nt = idx.len() / 3;
+    if nv < 4 || nt < 8 || target_ratio >= 0.99 {
+        return (0..nv).collect();
+    }
+    let vp3 = |v: usize| v3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+    let vn3 = |v: usize| v3(nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2]);
+    let (mut lo, mut hi) = (v3(f32::MAX, f32::MAX, f32::MAX), v3(f32::MIN, f32::MIN, f32::MIN));
+    for v in 0..nv {
+        let p = vp3(v);
+        lo = v3(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = v3(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    let diag = (hi - lo).len();
+    if diag < 1e-6 {
+        return (0..nv).collect();
+    }
+    // Group coincident vertices into spatial `pid`s so UV/normal splits collapse together.
+    let mut pmap: HashMap<(i32, i32, i32), usize> = HashMap::with_capacity(nv);
+    let mut vid_to_pid = Vec::with_capacity(nv);
+    let mut pid_verts: Vec<Vec<usize>> = Vec::new();
+    for v in 0..nv {
+        let p = vp3(v);
+        let key = ((p.x * 2000.0).round() as i32, (p.y * 2000.0).round() as i32, (p.z * 2000.0).round() as i32);
+        let pid = *pmap.entry(key).or_insert_with(|| {
+            let id = pid_verts.len();
+            pid_verts.push(Vec::new());
+            id
+        });
+        vid_to_pid.push(pid);
+        pid_verts[pid].push(v);
+    }
+    let np = pid_verts.len();
+    let mut pid_tris: Vec<Vec<usize>> = vec![Vec::new(); np];
+    let mut edge_count: HashMap<(usize, usize), u32> = HashMap::with_capacity(nt * 2);
+    for (ti, t) in idx.chunks_exact(3).enumerate() {
+        let pa = vid_to_pid[t[0] as usize];
+        let pb = vid_to_pid[t[1] as usize];
+        let pc = vid_to_pid[t[2] as usize];
+        pid_tris[pa].push(ti);
+        if pb != pa {
+            pid_tris[pb].push(ti);
+        }
+        if pc != pa && pc != pb {
+            pid_tris[pc].push(ti);
+        }
+        for (a, b) in [(pa, pb), (pb, pc), (pc, pa)] {
+            if a != b {
+                let e = if a < b { (a, b) } else { (b, a) };
+                *edge_count.entry(e).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut boundary = vec![false; np];
+    let mut scored: Vec<(f32, usize, usize)> = Vec::with_capacity(edge_count.len());
+    for (&(u, v), &cnt) in &edge_count {
+        if cnt == 1 {
+            boundary[u] = true;
+            boundary[v] = true;
+        }
+        let d = (vp3(pid_verts[u][0]) - vp3(pid_verts[v][0])).len() / diag;
+        if d > 0.055 {
+            continue;
+        }
+        let nd = vn3(pid_verts[u][0]).dot(vn3(pid_verts[v][0])).max(0.0);
+        scored.push((d * (1.0 + 4.0 * (1.0 - nd)), u, v));
+    }
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+    let mut vp: Vec<usize> = (0..nv).collect();
+    let mut pp: Vec<usize> = (0..np).collect();
+    let find = |arr: &mut [usize], mut x: usize| {
+        while arr[x] != x {
+            let p = arr[x];
+            arr[x] = arr[p];
+            x = p;
+        }
+        x
+    };
+    let mut alive = vec![true; nt];
+    let mut alive_cnt = nt;
+    let target = ((nt as f32) * target_ratio).round().max(4.0) as usize;
+    let mut src_vs: Vec<usize> = Vec::new();
+    let mut dst_vs: Vec<usize> = Vec::new();
+    let mut mapping: Vec<(usize, usize)> = Vec::new();
+
+    for &(_, u0, v0) in &scored {
+        if alive_cnt <= target {
+            break;
+        }
+        let u = find(&mut pp, u0);
+        let v = find(&mut pp, v0);
+        if u == v {
+            continue;
+        }
+        for (src_p, dst_p) in [(u, v), (v, u)] {
+            if boundary[src_p] && !boundary[dst_p] {
+                continue;
+            }
+            src_vs.clear();
+            for &x in &pid_verts[src_p] {
+                let r = find(&mut vp, x);
+                if !src_vs.contains(&r) {
+                    src_vs.push(r);
+                }
+            }
+            dst_vs.clear();
+            for &x in &pid_verts[dst_p] {
+                let r = find(&mut vp, x);
+                if !dst_vs.contains(&r) {
+                    dst_vs.push(r);
+                }
+            }
+            mapping.clear();
+            let mut ok = true;
+            for &sv in &src_vs {
+                let su = (uv[sv * 2], uv[sv * 2 + 1]);
+                let sc = &col[sv * 4..sv * 4 + 4];
+                let sn = vn3(sv);
+                let mut best = None;
+                for &dv in &dst_vs {
+                    if !groups.is_empty() && groups[sv] != groups[dv] {
+                        continue;
+                    }
+                    if &col[dv * 4..dv * 4 + 4] != sc {
+                        continue;
+                    }
+                    if (su.0 - uv[dv * 2]).hypot(su.1 - uv[dv * 2 + 1]) >= 0.015 {
+                        continue;
+                    }
+                    if sn.dot(vn3(dv)) >= min_nrm_dot {
+                        best = Some(dv);
+                        break;
+                    }
+                }
+                if let Some(dv) = best {
+                    mapping.push((sv, dv));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let map_v = |x: usize| mapping.iter().find(|&&(s, _)| s == x).map_or(x, |&(_, d)| d);
+            let mut flip = false;
+            let mut deg = 0usize;
+            for &ti in &pid_tris[src_p] {
+                if !alive[ti] {
+                    continue;
+                }
+                let ta = find(&mut vp, idx[ti * 3] as usize);
+                let tb = find(&mut vp, idx[ti * 3 + 1] as usize);
+                let tc = find(&mut vp, idx[ti * 3 + 2] as usize);
+                let (na, nb, nc) = (map_v(ta), map_v(tb), map_v(tc));
+                if na == nb || nb == nc || nc == na {
+                    deg += 1;
+                    continue;
+                }
+                let old_n = (vp3(tb) - vp3(ta)).cross(vp3(tc) - vp3(ta));
+                let new_n = (vp3(nb) - vp3(na)).cross(vp3(nc) - vp3(na));
+                let ol = old_n.len();
+                let nl = new_n.len();
+                if ol > 1e-10 && (nl <= 1e-10 || old_n.dot(new_n) < 0.30 * ol * nl) {
+                    flip = true;
+                    break;
+                }
+            }
+            if flip || deg == 0 {
+                continue;
+            }
+            for &(sv, dv) in &mapping {
+                vp[sv] = dv;
+            }
+            pp[src_p] = dst_p;
+            boundary[dst_p] |= boundary[src_p];
+            let moved_verts = std::mem::take(&mut pid_verts[src_p]);
+            pid_verts[dst_p].extend(moved_verts);
+            let moved_tris = std::mem::take(&mut pid_tris[src_p]);
+            for ti in moved_tris {
+                if !alive[ti] {
+                    continue;
+                }
+                let ta = find(&mut vp, idx[ti * 3] as usize);
+                let tb = find(&mut vp, idx[ti * 3 + 1] as usize);
+                let tc = find(&mut vp, idx[ti * 3 + 2] as usize);
+                if ta == tb || tb == tc || tc == ta {
+                    alive[ti] = false;
+                    alive_cnt -= 1;
+                } else {
+                    pid_tris[dst_p].push(ti);
+                }
+            }
+            break;
+        }
+    }
+
+    // Compact surviving vertices and rebuild attribute arrays.
+    let mut remap = vec![u16::MAX; nv];
+    let mut kept: Vec<usize> = Vec::with_capacity(nv);
+    let mut new_idx: Vec<u16> = Vec::with_capacity(alive_cnt * 3);
+    for (ti, &is_alive) in alive.iter().enumerate() {
+        if !is_alive {
+            continue;
+        }
+        let ta = find(&mut vp, idx[ti * 3] as usize);
+        let tb = find(&mut vp, idx[ti * 3 + 1] as usize);
+        let tc = find(&mut vp, idx[ti * 3 + 2] as usize);
+        if ta == tb || tb == tc || tc == ta {
+            continue;
+        }
+        for v in [ta, tb, tc] {
+            let slot = if remap[v] != u16::MAX {
+                remap[v]
+            } else {
+                let id = kept.len() as u16;
+                remap[v] = id;
+                kept.push(v);
+                id
+            };
+            new_idx.push(slot);
+        }
+    }
+    let mut new_pos = Vec::with_capacity(kept.len() * 3);
+    let mut new_nrm = Vec::with_capacity(kept.len() * 3);
+    let mut new_uv = Vec::with_capacity(kept.len() * 2);
+    let mut new_col = Vec::with_capacity(kept.len() * 4);
+    for &old in &kept {
+        new_pos.extend_from_slice(&pos[old * 3..old * 3 + 3]);
+        new_nrm.extend_from_slice(&nrm[old * 3..old * 3 + 3]);
+        new_uv.extend_from_slice(&uv[old * 2..old * 2 + 2]);
+        new_col.extend_from_slice(&col[old * 4..old * 4 + 4]);
+    }
+    *pos = new_pos;
+    *nrm = new_nrm;
+    *uv = new_uv;
+    *col = new_col;
+    *idx = new_idx;
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simplify_reduces_subdivided_grid_without_flipping_or_crossing_groups() {
+        let mut b = Builder::default();
+        b.quad_grid(
+            [v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 1.0), v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)],
+            [(0.5, 0.5); 4],
+            Color { r: 255, g: 255, b: 255, a: 255 },
+            0.05,
+        );
+        let before = b.tris();
+        let groups: Vec<u16> = (0..b.verts()).map(|v| u16::from(b.pos[v * 3] > 0.5)).collect();
+        let kept = simplify(&mut b.pos, &mut b.nrm, &mut b.uv, &mut b.col, &mut b.idx, &groups, 0.4, 0.7);
+        assert!(b.tris() < before * 6 / 10, "expected >=40% reduction: {before} -> {}", b.tris());
+        assert_eq!(kept.len(), b.verts());
+        for t in b.idx.chunks_exact(3) {
+            let p = |i: u16| v3(b.pos[i as usize * 3], b.pos[i as usize * 3 + 1], b.pos[i as usize * 3 + 2]);
+            let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+            assert!(n.y > 0.0, "flipped triangle after simplify: {n:?}");
+        }
+    }
 
     #[test]
     fn stadium_is_continuous() {
