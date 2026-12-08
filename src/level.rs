@@ -9,9 +9,9 @@ use crate::game::V2;
 use std::f32::consts::PI;
 
 /// From a belt's middle line to its counter's outer edge.
-pub const RIM: f32 = 42.0;
+pub const RIM: f32 = 52.0;
 /// Half a belt's width: wide enough for the large plates (`scene::ON_BELT`).
-pub const BELT_W: f32 = 27.0;
+pub const BELT_W: f32 = 36.0;
 /// Half the width of the visitor's feet.
 pub const BODY: f32 = 28.0;
 /// The counter's height above the floor it stands on.
@@ -322,7 +322,7 @@ impl Layout {
                 let mut lower = belt(750.0, 730.0, 280.0, 80.0, -1.0);
                 lower.weights = [2, 2, 3, 3, 4, 1];
                 let mut l = Layout::base(vec![upper, lower]);
-                l.platforms.push(Platform { x: 140.0, y: 120.0, w: 1220.0, h: 315.0, height: 40.0 });
+                l.platforms.push(Platform { x: 140.0, y: 120.0, w: 1220.0, h: 325.0, height: 40.0 });
                 l.obstacles.push(rect(165.0, 150.0, 120.0, 90.0, Prop::LowTable));
                 l.obstacles.push(rect(1215.0, 150.0, 120.0, 90.0, Prop::LowTable));
                 l.obstacles.push(circle(205.0, 905.0, 40.0, Prop::Plant));
@@ -621,6 +621,31 @@ mod tests {
                     let way = path(&l, l.start, spot, 0.0);
                     let end = *way.last().unwrap();
                     assert!(end.dist(spot) < 30.0, "level {i}: belt {k} at {s} out of reach ({end:?} vs {spot:?})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_visitor_at_a_counter_stands_on_its_belts_floor() {
+        for i in 0..8 {
+            let l = Layout::of(i);
+            for (k, b) in l.belts.iter().enumerate() {
+                let mut s = 0.0;
+                while s < b.perimeter() {
+                    let (at, n) = b.point(s);
+                    let want = at + n * (RIM + BODY + 2.0);
+                    let spot = l.collide(want, 0.0);
+                    // Only where a visitor can stand right at the counter.
+                    if spot.dist(want) < 1.0 {
+                        let floor = l.floor_at(spot);
+                        assert!(
+                            (floor - b.floor).abs() < 35.0,
+                            "level {i}: at belt {k}'s counter ({spot:?}) the floor is {floor}, the belt's is {}",
+                            b.floor
+                        );
+                    }
+                    s += 20.0;
                 }
             }
         }

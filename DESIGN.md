@@ -29,7 +29,7 @@ Stars: one for clearing the room, a second and a third for the room's score line
 | Rule | Value |
 | --- | --- |
 | Belt speed | 70 cm/s; a plate every 1.4 s while 100 cm of belt is free; plates go back after 1.6 laps |
-| Reach | 112 cm from the feet, and the belt must be at counter height for the floor you stand on |
+| Reach | 122 cm from the feet, and the belt must be at counter height for the floor you stand on |
 | A plate | 0.85 s from taking it to swallowing; it counts 0.32 s in |
 | Red line, countdown | 120%; 5 s (7 s for the Knight) |
 | Digestion | 1% a second (hero-dependent) |
@@ -45,7 +45,7 @@ Stars: one for clearing the room, a second and a third for the room's score line
 | Uni Gunkan · 海胆军舰 | yellow | 22 | 18% |
 | Golden Sashimi · 金盘刺身 (on schedule) | gold | 30 | 16% |
 
-Each dish rides a plate of its colour. Plates on the belts are drawn 58 cm across, larger than life, so each sushi can be told apart from across the room. All numbers live in `src/rules.rs`.
+Each dish rides a plate of its colour. Plates on the belts are drawn 76 cm across, larger than life, with the sushi long on them, so each one can be told apart from across the room. All numbers live in `src/rules.rs`.
 
 ## Heroes
 
@@ -142,9 +142,11 @@ The 3D scene fills the canvas from a high three-quarter camera that leans a litt
 | Bottom right | Stopwatch to closing, with the next golden plate's timer when relevant |
 | Danger | Red edges pulse and a countdown ring floats over the visitor |
 
+Start pauses the meal. The pause screen shows the main task with a progress meter made for its kind (the sushi still to eat, the colours in order, the plates left, the golden coins, the dish just eaten, a fullness ruler or the seconds above the red line) and a sentence on how to do it, then each side goal with its count and a hint, and the menu on the right.
+
 ## Look
 
-Warm, chunky low-poly under toon light, with paper lanterns hanging over the belts by day and soft contact shadows round counters, pillars and stools: KayKit's kitchen and furniture on ambientCG wood, tatami and plaster, sushi shaped and painted in code on glazed plates (rice you can see the grains of, salmon with its fat lines, octopus with suckers, a prawn's striped back and tail, layered tamago in a nori band, uni heaped in a nori boat, sashimi on shiso), steel belts with moving slats, indigo noren over the kitchen passes, warm windows by day, lantern halos by night, the sea around the ferry. Every surface uses one shader: texture × vertex colour, a two-step sun, up to six point lights and a rim of light; the hero gets an ink outline and a soft shadow.
+Warm, chunky low-poly under toon light, with paper lanterns hanging over the belts by day and soft contact shadows round counters, pillars and stools: KayKit's kitchen and furniture on ambientCG wood, tatami and plaster, sushi shaped and painted in code on glazed plates (rice you can see the grains of, salmon with its fat lines, octopus with suckers, a prawn's striped back and tail, layered tamago in a nori band, uni heaped in a nori boat, sashimi on shiso), steel belts with moving slats, indigo noren over the kitchen passes, warm windows by day, lantern halos by night, the sea around the ferry. Every surface uses one shader: texture × vertex colour, a two-step sun, up to six point lights, a rim of light and a soft shoulder that rolls highlights off instead of clipping them, colours keeping their hue and whites staying white; the hero gets an ink outline and a soft shadow.
 
 ## Platform
 

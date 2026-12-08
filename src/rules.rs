@@ -170,7 +170,7 @@ pub const RULES: Rules = Rules {
     serve_every: 1.4,
     min_gap: 100.0,
     laps: 1.6,
-    reach: 112.0,
+    reach: 122.0,
     bonus: 40,
 };
 
