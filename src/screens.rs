@@ -9,7 +9,7 @@ use crate::m3::{v3, M4};
 use crate::mesh::Builder;
 use crate::render::{self, begin3d, end3d, Camera, Lighting, Look};
 use crate::rules::*;
-use crate::tasks::{Goal, Kind, State, Tally};
+use crate::tasks::{Goal, Kind, State, Tally, SEQUENCE};
 use crate::text as tx;
 use crate::ui::{self, pal::*};
 use raylib_sys::{self as ffi, Color, Mesh, Rectangle, RenderTexture2D, Texture2D};
@@ -972,12 +972,12 @@ fn goal_line(app: &App, goal: &Goal, state: State, tally: Option<&Tally>, x: f32
 
 /// The food cards in the top left: one for each plate on a belt, oldest
 /// first, its bar running down until the kitchen takes the plate back.
-pub const CARD_W: f32 = 50.0;
-pub const CARD_H: f32 = 64.0;
+pub const CARD_W: f32 = 64.0;
+pub const CARD_H: f32 = 80.0;
 pub const FOOD_CARDS: usize = 6;
 
 pub fn card_slot(i: usize) -> f32 {
-    gfx::edges().0 + 12.0 + i as f32 * (CARD_W + 7.0)
+    gfx::edges().0 + 12.0 + i as f32 * (CARD_W + 6.0)
 }
 
 /// The radius of the two discs in the bottom left, the belly and the
@@ -1030,7 +1030,7 @@ fn hud(app: &App, r: &Round) {
         let next = if chained { r.combo + 1 } else { 1 };
         let label = if seen { format!("+{}", r.points_of(p.dish, next)) } else { "?".to_string() };
         let bw = gfx::measure(&label, 18.0) + 30.0;
-        let (bx, by) = ((x - bw / 2.0).clamp(el + 8.0, er - 8.0 - bw), (y - 38.0).max(et + 90.0));
+        let (bx, by) = ((x - bw / 2.0).clamp(el + 8.0, er - 8.0 - bw), (y - 38.0).max(et + 106.0));
         rrect(bx, by, bw, 28.0, 14.0, fade(INK, 0.88));
         gfx::tri((x - 6.0, by + 27.0), (x + 6.0, by + 27.0), (x, by + 34.0), fade(INK, 0.88));
         let col = if seen { rgb(DISHES[p.dish].hue.plate()) } else { fade(CREAM, 0.6) };
@@ -1056,7 +1056,7 @@ fn hud(app: &App, r: &Round) {
     if r.lean.abs() > 0.05 {
         let dir = if r.lean > 0.0 { "→" } else { "←" };
         let s = 1.0 + 0.1 * (app.t * 8.0).sin();
-        gfx::transformed(320.0, 104.0, 0.0, s, s, || {
+        gfx::transformed(320.0, 120.0, 0.0, s, s, || {
             gfx::text_outlined(dir, 0.0, -22.0, 44.0, rgb(0x9FD8FF), INK, 3.0, Align::Center);
         });
     }
@@ -1138,7 +1138,7 @@ fn food_cards(app: &App, r: &Round) {
     // Pass 1: all card glows, shadows, faces, bars, and price pills in one ShapeAtlas batch.
     for it in &items {
         if it.near {
-            gfx::glow(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 46.0, fade(GOLD, 0.45));
+            gfx::glow(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 56.0, fade(GOLD, 0.45));
         }
         gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
             let (x, y, w, h) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W, CARD_H);
@@ -1162,7 +1162,7 @@ fn food_cards(app: &App, r: &Round) {
             gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
                 let (x, y, w) = (-CARD_W / 2.0, -CARD_H / 2.0, CARD_W);
                 if let Some(p) = app.portraits.get(Art::Food(it.dish)) {
-                    cards::blit(p, x + 3.0, y + 12.0, w - 6.0, 41.0, fade(mix(WHITE, rgb(0x8A8A8A), it.grey), it.a));
+                    cards::blit(p, x + 3.0, y + 13.0, w - 6.0, (w - 6.0) * 176.0 / 192.0, fade(mix(WHITE, rgb(0x8A8A8A), it.grey), it.a));
                 }
             });
         }
@@ -1171,7 +1171,7 @@ fn food_cards(app: &App, r: &Round) {
         if !it.seen {
             gfx::transformed(it.x + CARD_W / 2.0, it.y + CARD_H / 2.0, 0.0, it.sx, 1.0, || {
                 let y = -CARD_H / 2.0;
-                gfx::text("?", 0.0, y + 18.0, 26.0, fade(INK, 0.5 * it.a), Align::Center);
+                gfx::text("?", 0.0, y + 22.0, 32.0, fade(INK, 0.5 * it.a), Align::Center);
             });
         }
     }
@@ -1525,9 +1525,11 @@ fn clock(app: &App, r: &Round) -> (usize, f32, f32, f32, f32) {
         }
     });
     let ds = 1.0 + 0.2 * tick;
-    // When the next golden plate comes, if that is the task.
+    // When the next golden plate comes, if the task or an open side goal wants one.
+    let wants_golden = matches!(d.main, Goal::Golden { .. })
+        || r.goals.iter().zip(&r.goal_state).any(|(g, s)| matches!(g, Goal::GoldenAny(_)) && *s == State::Open);
     if let Some(g) = r.next_golden() {
-        if matches!(d.main, Goal::Golden { .. }) && g - r.t < 30.0 {
+        if wants_golden && g - r.t < 30.0 {
             let (cx, cy) = (x, y - rr - 38.0);
             let b = 1.0 + 0.15 * (app.t * 6.0).sin().max(0.0);
             gfx::glow(cx, cy, 26.0, fade(GOLD, 0.35));
@@ -1539,29 +1541,264 @@ fn clock(app: &App, r: &Round) -> (usize, f32, f32, f32, f32) {
     (3, x, y + 6.0, -5.0, ds)
 }
 
+/// The pause screen's panel on the canvas: x, y, width, height.
+const PAUSE: (f32, f32, f32, f32) = (22.0, 18.0, 596.0, 444.0);
+/// The width of its menu column on the right.
+const PAUSE_MENU_W: f32 = 150.0;
+
+/// The pause screen: on the left the main task with its progress and how to
+/// do it, then the side goals with a hint each; on the right the menu.
 fn pause(app: &App, sel: usize) {
     let Some(round) = &app.round else { return };
+    let lang = app.lang;
     cover(fade(INK, 0.6));
-    let items = app.pause_items();
-    let menu_offset = 65.0 + (1 + round.goals.len()) as f32 * 25.0;
-    let height = menu_offset + items.len() as f32 * 40.0 + 12.0;
-    let top = 240.0 - height / 2.0;
-    ui::panel(116.0, top, 408.0, height);
-    gfx::text(app.tr(tx::PAUSED), 320.0, top + 14.0, 28.0, CREAM, Align::Center);
-    let goals = std::iter::once((&round.def().main, round.main_state))
-        .chain(round.goals.iter().zip(round.goal_state.iter().copied()));
-    for (row, (goal, state)) in goals.enumerate() {
-        goal_line(app, goal, state, Some(&round.tally), 136.0, top + 62.0 + row as f32 * 25.0, 368.0, CREAM);
-    }
-    gfx::ui_glyphs([tx::CONTINUE, tx::SETTLE, tx::LEAVE, tx::QUIT_HINT].iter().flat_map(|t| [t.zh, t.en]));
-    for (index, item) in items.iter().enumerate() {
-        let y = top + menu_offset + index as f32 * 40.0;
-        if index == sel {
-            gfx::ui_rrect(196.0, y, 248.0, 34.0, 17.0, MUSTARD);
+    let (px, py, pw, ph) = PAUSE;
+    ui::panel(px, py, pw, ph);
+    let (lx, lw) = (px + 20.0, pw - 60.0 - PAUSE_MENU_W);
+    let (rx, rw) = (px + pw - 20.0 - PAUSE_MENU_W, PAUSE_MENU_W);
+    let title = gfx::text(app.tr(tx::PAUSED), lx, py + 10.0, 26.0, CREAM, Align::Left);
+    let room = format!("{} · {}", tx::fill(app.tr(tx::ROOM), round.level + 1), round.def().name.get(lang));
+    gfx::text(&room, lx + title + 12.0, py + 21.0, 15.0, MUSTARD, Align::Left);
+
+    let main = &round.def().main;
+    let main_state = round.main_state;
+    // A rule that binds the whole meal keeps its hint once the score is reached.
+    let settled = main_state == State::Done && !matches!(main, Goal::NoRepeat { .. });
+    let (prefix, rest, accent) = if settled {
+        (app.tr(tx::TASK_DONE), app.tr(tx::TASK_DONE_HOW).to_string(), MINT)
+    } else {
+        (app.tr(tx::HOW), main.how(lang), MUSTARD)
+    };
+    let how = format!("{prefix}  {rest}");
+    let sides: Vec<(Goal, State)> = round.goals.iter().copied().zip(round.goal_state.iter().copied()).collect();
+    let side_hints: Vec<String> = sides.iter().map(|(g, _)| g.how(lang)).collect();
+    let (bx, by, bw) = (lx, py + 66.0, lw);
+    // Hint sizes and line heights for the main task and the side goals, a
+    // step smaller when the longest hints would not fit the panel.
+    let fit = [(13.0, 19.0, 12.0, 16.0), (12.0, 17.0, 11.0, 14.0)]
+        .into_iter()
+        .map(|(hs, hl, ss, sl)| {
+            let main_lines = gfx::wrap(&how, bw - 24.0, hs);
+            let side_lines: Vec<Vec<String>> = side_hints.iter().map(|h| gfx::wrap(h, lw - 23.0, ss)).collect();
+            let box_h = 78.0 + main_lines.len() as f32 * hl + 10.0;
+            let bottom = by + box_h + 38.0 + side_lines.iter().map(|l| 29.0 + l.len() as f32 * sl).sum::<f32>();
+            (hs, hl, ss, sl, main_lines, side_lines, box_h, bottom)
+        })
+        .collect::<Vec<_>>();
+    let pick = fit.iter().position(|f| f.7 <= py + ph - 6.0).unwrap_or(fit.len() - 1);
+    let (hs, hl, ss, sl, main_lines, side_lines, box_h, _) = &fit[pick];
+
+    // The main task: what it is, how far along, how to do it.
+    gfx::text(app.tr(tx::MAIN_TASK), lx, py + 47.0, 12.0, fade(CREAM, 0.6), Align::Left);
+    rrect(bx, by, bw, *box_h, 12.0, fade(CREAM, 0.07));
+    let done = main_state == State::Done;
+    gfx::rrect_lines(
+        bx,
+        by,
+        bw,
+        *box_h,
+        12.0,
+        if done { 2.0 } else { 1.5 },
+        if done { fade(MINT, 0.75) } else { fade(CREAM, 0.14) },
+    );
+    goal_icon(main, bx + 22.0, by + 22.0, 10.0, main_state);
+    let label = main.text(lang);
+    let size = 18.0 * ((bw - 50.0) / gfx::measure(&label, 18.0)).min(1.0);
+    gfx::text(&label, bx + 40.0, by + 22.0 - size * 0.62, size, CREAM, Align::Left);
+    task_meter(app, round, bx + 12.0, by + 56.0, bw - 24.0);
+    for (i, line) in main_lines.iter().enumerate() {
+        let y = by + 76.0 + i as f32 * hl;
+        let mut x = bx + 12.0;
+        let mut line = line.as_str();
+        if i == 0 {
+            if let Some(after) = line.strip_prefix(prefix) {
+                x += gfx::text(prefix, x, y, *hs, accent, Align::Left) + 6.0;
+                line = after.trim_start();
+            }
         }
-        gfx::ui_text(item.get(app.lang), 320.0, y + 6.0, 20.0, if index == sel { INK } else { CREAM }, Align::Center);
+        gfx::text(line, x, y, *hs, fade(CREAM, 0.92), Align::Left);
     }
-    gfx::ui_text(app.tr(tx::QUIT_HINT), 320.0, top + height + 10.0, 15.0, fade(CREAM, 0.8), Align::Center);
+
+    // The side goals, each with its count and a hint.
+    let mut y = by + box_h + 12.0;
+    let heading = format!("{} · {}", app.tr(tx::SIDE_GOALS), tx::fill(app.tr(tx::EACH_GOAL), RULES.bonus));
+    gfx::text(&heading, lx, y, 12.0, fade(CREAM, 0.6), Align::Left);
+    y += 35.0;
+    for ((goal, state), lines) in sides.iter().zip(side_lines) {
+        let failed = *state == State::Failed;
+        goal_line(app, goal, *state, Some(&round.tally), lx, y, lw, if failed { fade(CREAM, 0.5) } else { CREAM });
+        if failed {
+            let w = gfx::measure(&goal.text(lang), 15.0).min(lw - 80.0);
+            gfx::line(lx + 23.0, y + 1.0, lx + 23.0 + w, y + 1.0, 1.6, fade(RED, 0.9));
+        }
+        for (i, line) in lines.iter().enumerate() {
+            gfx::text(line, lx + 23.0, y + 11.0 + i as f32 * sl, *ss, fade(CREAM, 0.66), Align::Left);
+        }
+        y += 29.0 + lines.len() as f32 * sl;
+    }
+
+    // The menu on the right.
+    let items = app.pause_items();
+    let resume = tx::fill(app.tr(tx::RESUME_HINT), app.labels[1]);
+    let quit = app.tr(tx::QUIT_HINT);
+    let labels: Vec<&str> = items.iter().map(|t| t.get(lang)).collect();
+    gfx::ui_glyphs(labels.iter().copied().chain([resume.as_str(), quit]));
+    for (index, label) in labels.iter().enumerate() {
+        let y = by + index as f32 * 42.0;
+        let size = 17.0 * ((rw - 18.0) / gfx::measure(label, 17.0)).min(1.0);
+        if index == sel {
+            gfx::ui_rrect(rx, y, rw, 34.0, 17.0, MUSTARD);
+        }
+        gfx::ui_text(
+            label,
+            rx + rw / 2.0,
+            y + 17.0 - size * 0.62,
+            size,
+            if index == sel { INK } else { CREAM },
+            Align::Center,
+        );
+    }
+    gfx::ui_text(&resume, rx + rw / 2.0, py + ph - 52.0, 13.0, fade(CREAM, 0.75), Align::Center);
+    gfx::ui_text(quit, rx + rw / 2.0, py + ph - 32.0, 13.0, fade(CREAM, 0.75), Align::Center);
+}
+
+/// A small mint tick on a white disc, for what is done.
+fn tick(x: f32, y: f32) {
+    gfx::circle(x, y, 6.0, WHITE);
+    gfx::circle(x, y, 4.6, MINT);
+    gfx::line(x - 2.4, y + 0.2, x - 0.6, y + 2.0, 1.6, WHITE);
+    gfx::line(x - 0.6, y + 2.0, x + 2.6, y - 2.0, 1.6, WHITE);
+}
+
+/// The main task's progress along a row centred on `y`, from `x` and `w`
+/// wide, in the form that suits it: the sushi still to eat, the colours in
+/// order, the plates left, the golden coins, the dish just eaten, the
+/// fullness ruler or the seconds above the red line; a bar otherwise.
+fn task_meter(app: &App, r: &Round, x: f32, y: f32, w: f32) {
+    let goal = &r.def().main;
+    let t = &r.tally;
+    let lang = app.lang;
+    let done = r.main_state == State::Done;
+    let ink = if done { MINT } else { MUSTARD };
+    let count = |s: &str, at: f32, align: Align| gfx::text(s, at, y - 9.0, 16.0, ink, align);
+    let fraction = |now: f32, of: f32| format!("{:.0}/{of:.0}", now.min(of).floor());
+    let tally = goal.tally_text(t, lang).unwrap_or_default();
+    let thumb = |d: usize, at: f32, tint: Color| {
+        if let Some(p) = app.portraits.get(Art::Food(d)) {
+            cards::blit(p, at, y - 15.0, 33.0, 30.0, tint);
+        }
+    };
+    let (now, target) = goal.progress(t);
+    match *goal {
+        Goal::Collect => {
+            for d in 0..EVERYDAY {
+                let at = x + d as f32 * 38.0;
+                let eaten = t.eaten[d] > 0;
+                thumb(d, at, if eaten { WHITE } else { fade(rgb(0x8A8494), 0.45) });
+                if eaten {
+                    tick(at + 29.0, y + 10.0);
+                }
+            }
+            count(&tally, x + EVERYDAY as f32 * 38.0 + 6.0, Align::Left);
+        }
+        Goal::Sequence(n) => {
+            let step = if t.seq >= n * 3 { 3 } else { t.seq % 3 };
+            let pulse = 0.5 + 0.5 * (app.t * 6.0).sin();
+            for (i, hue) in SEQUENCE.iter().enumerate() {
+                let (cx, cy) = (x + 12.0 + i as f32 * 48.0, y - 4.0);
+                if i > 0 {
+                    gfx::text("→", cx - 24.0, cy - 9.0, 15.0, fade(CREAM, 0.5), Align::Center);
+                }
+                if i as u32 == step {
+                    gfx::circle(cx, cy, 14.5 + 2.0 * pulse, fade(MUSTARD, 0.35 + 0.35 * pulse));
+                    gfx::text(app.tr(tx::NEXT), cx, cy + 13.0, 10.0, MUSTARD, Align::Center);
+                }
+                gfx::circle(cx, cy + 1.5, 11.0, fade(INK, 0.35));
+                gfx::circle(cx, cy, 11.0, rgb(hue.plate()));
+                gfx::ring(cx, cy, 6.0, 7.5, 0.0, 360.0, fade(INK, 0.15));
+                if (i as u32) < step {
+                    tick(cx + 8.0, cy + 7.0);
+                }
+            }
+            count(&tally, x + w, Align::Right);
+        }
+        Goal::Efficiency { plates, .. } => {
+            ui::bar(x, y - 5.0, 104.0, 10.0, now / target, ink);
+            count(&fraction(now, target), x + 112.0, Align::Left);
+            let used = count(&tally, x + w, Align::Right);
+            let pips = x + w - used - 8.0 - plates as f32 * 10.0;
+            for i in 0..plates {
+                let cx = pips + i as f32 * 10.0 + 4.0;
+                if i < t.plates {
+                    gfx::circle(cx, y, 4.0, CREAM);
+                } else {
+                    gfx::ring(cx, y, 2.6, 4.0, 0.0, 360.0, fade(CREAM, 0.55));
+                }
+            }
+        }
+        Goal::Golden { count: n, .. } => {
+            for i in 0..n {
+                let cx = x + 10.0 + i as f32 * 24.0;
+                if i < t.golden_quick {
+                    coin(cx, y, 9.0, 1.0);
+                } else {
+                    gfx::ring(cx, y, 7.6, 9.0, 0.0, 360.0, fade(CREAM, 0.4));
+                }
+            }
+            count(&tally, x + n as f32 * 24.0 + 6.0, Align::Left);
+            if let Some(g) = r.next_golden().filter(|_| !done) {
+                let secs = (g - r.t).max(0.0).ceil();
+                gfx::text(&tx::fill(app.tr(tx::NEXT_GOLDEN), secs), x + w, y - 8.0, 14.0, GOLD, Align::Right);
+            }
+        }
+        Goal::NoRepeat { .. } => {
+            ui::bar(x, y - 5.0, 130.0, 10.0, now / target, ink);
+            count(&fraction(now, target), x + 138.0, Align::Left);
+            if let Some(d) = r.last_dish() {
+                let at = x + w - 33.0;
+                thumb(d, at, WHITE);
+                gfx::line(at - 1.0, y + 9.0, at + 34.0, y - 9.0, 5.0, WHITE);
+                gfx::line(at - 1.0, y + 9.0, at + 34.0, y - 9.0, 3.0, INK);
+                gfx::text(app.tr(tx::JUST_ATE), at - 6.0, y - 7.0, 13.0, fade(CREAM, 0.8), Align::Right);
+            }
+        }
+        Goal::Precision { lo, hi, .. } => {
+            let (rw, top) = (200.0, RULES.red_line);
+            let at = |pct: f32| x + rw * (pct / top).clamp(0.0, 1.0);
+            rrect(x, y - 5.0, rw, 10.0, 5.0, fade(INK, 0.55));
+            rrect(x, y - 5.0, (at(r.fullness) - x).max(10.0), 10.0, 5.0, fade(MUSTARD, 0.7));
+            rrect(at(lo), y - 7.0, at(hi) - at(lo), 14.0, 3.0, fade(MINT, 0.85));
+            gfx::rect(x + rw - 1.0, y - 8.0, 2.0, 16.0, RED);
+            let m = at(r.fullness);
+            gfx::tri((m - 5.0, y - 15.0), (m + 5.0, y - 15.0), (m, y - 8.0), CREAM);
+            gfx::text(&format!("{:.0}%", r.fullness), x + rw + 8.0, y - 9.0, 16.0, CREAM, Align::Left);
+            count(&tally, x + w, Align::Right);
+        }
+        Goal::Risk { secs, score } => {
+            let mut at = x;
+            at += gfx::text(app.tr(tx::RED_LINE), at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
+            ui::bar(at, y - 5.0, 64.0, 10.0, t.red_secs / secs, RED);
+            at += 70.0;
+            at += count(&tally, at, Align::Left) + 14.0;
+            at += gfx::text(app.tr(tx::POINTS), at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
+            let ok = t.score >= score;
+            ui::bar(at, y - 5.0, 56.0, 10.0, t.score as f32 / score as f32, if ok { MINT } else { MUSTARD });
+            gfx::text(
+                &fraction(t.score as f32, score as f32),
+                at + 62.0,
+                y - 9.0,
+                16.0,
+                if ok { MINT } else { MUSTARD },
+                Align::Left,
+            );
+        }
+        _ => {
+            let label = if tally.is_empty() { fraction(now, target) } else { tally };
+            let used = gfx::measure(&label, 16.0);
+            ui::bar(x, y - 5.0, (w - used - 10.0).min(200.0), 10.0, now / target.max(1e-3), ink);
+            count(&label, x + (w - used - 10.0).min(200.0) + 8.0, Align::Left);
+        }
+    }
 }
 
 // ---- The bill ----------------------------------------------------------------

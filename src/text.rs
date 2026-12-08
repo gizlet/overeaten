@@ -61,6 +61,15 @@ pub const CONTINUE: Text = Text::new("继续吃", "Keep eating");
 pub const SETTLE: Text = Text::new("结账离开", "Settle up and leave");
 pub const LEAVE: Text = Text::new("放弃这顿", "Give up this meal");
 pub const QUIT_HINT: Text = Text::new("按 FN 退出游戏", "Press FN to quit");
+pub const RESUME_HINT: Text = Text::new("START / {} 继续", "Start / {} to resume");
+pub const HOW: Text = Text::new("怎么做", "How");
+pub const TASK_DONE: Text = Text::new("已完成", "Done");
+pub const TASK_DONE_HOW: Text =
+    Text::new("继续吃加分，或选右边的「结账离开」。", "Keep eating for points, or settle up on the right.");
+pub const JUST_ATE: Text = Text::new("刚吃", "Just ate");
+pub const NEXT_GOLDEN: Text = Text::new("下一盘金盘 {} 秒", "Next golden in {} s");
+pub const RED_LINE: Text = Text::new("红线", "Red line");
+pub const POINTS: Text = Text::new("分", "Score");
 
 pub const NEW_CARDS: Text = Text::new("新卡片", "New cards");
 pub const NO_NEW_CARDS: Text = Text::new("这顿没有新卡片", "No new cards this time");

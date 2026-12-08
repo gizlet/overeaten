@@ -199,7 +199,7 @@ fn paint(gl: &Gl, heroes: &[Hero], art: Art, turn: f32, t: f32, rt: RenderTextur
         Art::Dish(d) => plate_at(gl, &spin, v3(0.0, 0.0, 0.0), 0.3, 1.0, Some(d), DISHES[d].hue, true, t),
         Art::Food(d) => {
             render::blend_alpha(|| gl.shadow(v3(0.0, 0.0, 0.0), 0.2, 0.12, 0.45));
-            food_at(gl, &spin, v3(0.0, 0.0, 0.0), 0.45, 1.0, d, true, t, false);
+            food_at(gl, &spin, v3(0.0, 0.0, 0.0), 0.45, 0.74, d, true, t, false);
         }
         Art::Hero(i) => {
             let hero = &heroes[i];

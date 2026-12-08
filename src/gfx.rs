@@ -1347,23 +1347,7 @@ pub fn text_sticker(s: &str, x: f32, y: f32, size: f32, color: Color, shadow: Co
 /// Text in a box `w` wide, broken at spaces (English) or between characters
 /// (Chinese). Returns the height used.
 pub fn text_wrapped(s: &str, x: f32, y: f32, w: f32, size: f32, line_h: f32, color: Color, align: Align) -> f32 {
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let cjk = s.chars().any(|c| c as u32 >= 0x2E80);
-    let pieces: Vec<String> =
-        if cjk { s.chars().map(String::from).collect() } else { s.split(' ').map(|p| format!("{p} ")).collect() };
-    for p in pieces {
-        let trial = format!("{cur}{p}");
-        if !cur.is_empty() && measure(trial.trim_end(), size) > w {
-            lines.push(cur.trim_end().to_string());
-            cur = p.trim_start().to_string();
-        } else {
-            cur = trial;
-        }
-    }
-    if !cur.trim().is_empty() {
-        lines.push(cur.trim_end().to_string());
-    }
+    let lines = wrap(s, w, size);
     let ax = match align {
         Align::Left => x,
         Align::Center => x + w / 2.0,
@@ -1373,6 +1357,30 @@ pub fn text_wrapped(s: &str, x: f32, y: f32, w: f32, size: f32, line_h: f32, col
         text(l, ax, y + i as f32 * line_h, size, color, align);
     }
     lines.len() as f32 * line_h
+}
+
+/// The lines [`text_wrapped`] breaks `s` into.
+pub fn wrap(s: &str, w: f32, size: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let cjk = s.chars().any(|c| c as u32 >= 0x2E80);
+    let pieces: Vec<String> =
+        if cjk { s.chars().map(String::from).collect() } else { s.split(' ').map(|p| format!("{p} ")).collect() };
+    for p in pieces {
+        let trial = format!("{cur}{p}");
+        // Closing punctuation stays on the line before rather than starting one.
+        let closing = cjk && matches!(p.as_str(), "，" | "。" | "、" | "）" | "」" | "』" | "；" | "：" | "！" | "？" | "%");
+        if !cur.is_empty() && !closing && measure(trial.trim_end(), size) > w {
+            lines.push(cur.trim_end().to_string());
+            cur = p.trim_start().to_string();
+        } else {
+            cur = trial;
+        }
+    }
+    if !cur.trim().is_empty() {
+        lines.push(cur.trim_end().to_string());
+    }
+    lines
 }
 
 // ---- Interface text through rayui ---------------------------------------

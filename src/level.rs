@@ -9,9 +9,9 @@ use crate::game::V2;
 use std::f32::consts::PI;
 
 /// From a belt's middle line to its counter's outer edge.
-pub const RIM: f32 = 42.0;
+pub const RIM: f32 = 52.0;
 /// Half a belt's width: wide enough for the large plates (`scene::ON_BELT`).
-pub const BELT_W: f32 = 27.0;
+pub const BELT_W: f32 = 36.0;
 /// Half the width of the visitor's feet.
 pub const BODY: f32 = 28.0;
 /// The counter's height above the floor it stands on.

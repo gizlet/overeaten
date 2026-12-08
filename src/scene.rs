@@ -256,7 +256,7 @@ impl Scene {
             for b in &l.belts {
                 for dx in [-0.55, 0.55] {
                     let at = v3(b.cx / 100.0 + dx * b.half / 100.0, 2.2, b.cy / 100.0);
-                    lighting.add_light(at, 3.4, rgb(0xC8925A));
+                    lighting.add_light(at, 3.4, rgb(0x64492D));
                 }
             }
             lighting.sun = rgb(0xF4E2C8);
@@ -936,10 +936,10 @@ impl Scene {
 /// A plate's width in metres at scale 1, as on the cards and in the HUD.
 const PLATE: f32 = 0.42;
 /// A piece of sushi's length on such a plate.
-const FOOD: f32 = 0.36;
-/// Plates on the belts are drawn this much larger than that (58 cm), so the
+const FOOD: f32 = 0.44;
+/// Plates on the belts are drawn this much larger than that (76 cm), so the
 /// sushi can be told apart across the room on a handheld's screen.
-pub const ON_BELT: f32 = 1.38;
+pub const ON_BELT: f32 = 1.8;
 
 /// A plate glazed in `hue`, with `dish` on it if any, placed under `root`.
 #[allow(clippy::too_many_arguments)]

@@ -156,7 +156,18 @@ void main() {
     if (tint.a > 0.0) {
         base = mix(base, tint.rgb, tint.a);
     }
-    FRAG = vec4(base * vLight + vRim, tex.a * vCol.a);
+    vec3 c = base * vLight + vRim;
+    // Highlights roll off above 0.85 instead of clipping: coloured surfaces
+    // scale as one and keep their hue, near-white ones roll off per channel
+    // and stay white instead of taking on the light's tint.
+    float m = max(c.r, max(c.g, c.b));
+    if (m > 0.85) {
+        vec3 o = max(c - 0.85, 0.0);
+        vec3 each = min(c, vec3(0.85)) + 0.15 * o / (o + 0.15);
+        float sat = 1.0 - min(base.r, min(base.g, base.b)) / max(max(base.r, max(base.g, base.b)), 0.001);
+        c = mix(each, c * ((0.85 + 0.15 * (m - 0.85) / (m - 0.7)) / m), sat);
+    }
+    FRAG = vec4(c, tex.a * vCol.a);
 }
 "#;
 
