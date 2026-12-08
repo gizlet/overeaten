@@ -1691,9 +1691,9 @@ fn task_meter(app: &App, r: &Round, x: f32, y: f32, w: f32) {
     let (now, target) = goal.progress(t);
     match *goal {
         Goal::Collect => {
-            for d in 0..EVERYDAY {
+            for (d, &n) in t.eaten.iter().enumerate().take(EVERYDAY) {
                 let at = x + d as f32 * 38.0;
-                let eaten = t.eaten[d] > 0;
+                let eaten = n > 0;
                 thumb(d, at, if eaten { WHITE } else { fade(rgb(0x8A8494), 0.45) });
                 if eaten {
                     tick(at + 29.0, y + 10.0);
@@ -1775,22 +1775,22 @@ fn task_meter(app: &App, r: &Round, x: f32, y: f32, w: f32) {
             count(&tally, x + w, Align::Right);
         }
         Goal::Risk { secs, score } => {
-            let mut at = x;
-            at += gfx::text(app.tr(tx::RED_LINE), at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
-            ui::bar(at, y - 5.0, 64.0, 10.0, t.red_secs / secs, RED);
-            at += 70.0;
-            at += count(&tally, at, Align::Left) + 14.0;
-            at += gfx::text(app.tr(tx::POINTS), at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
+            // Two meters side by side; their bars share what the labels and counts leave of `w`.
+            let (red_line, points) = (app.tr(tx::RED_LINE), app.tr(tx::POINTS));
             let ok = t.score >= score;
-            ui::bar(at, y - 5.0, 56.0, 10.0, t.score as f32 / score as f32, if ok { MINT } else { MUSTARD });
-            gfx::text(
-                &fraction(t.score as f32, score as f32),
-                at + 62.0,
-                y - 9.0,
-                16.0,
-                if ok { MINT } else { MUSTARD },
-                Align::Left,
-            );
+            let scored = fraction(t.score as f32, score as f32);
+            let scored_w = gfx::measure(&scored, 16.0);
+            let words = gfx::measure(red_line, 12.0) + gfx::measure(&tally, 16.0) + gfx::measure(points, 12.0) + scored_w;
+            let bar_w = ((w - words - 38.0) / 2.0).clamp(16.0, 64.0);
+            let mut at = x;
+            at += gfx::text(red_line, at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
+            ui::bar(at, y - 5.0, bar_w, 10.0, t.red_secs / secs, RED);
+            at += bar_w + 6.0;
+            at += count(&tally, at, Align::Left) + 14.0;
+            at += gfx::text(points, at, y - 7.0, 12.0, fade(CREAM, 0.7), Align::Left) + 6.0;
+            ui::bar(at, y - 5.0, bar_w, 10.0, t.score as f32 / score as f32, if ok { MINT } else { MUSTARD });
+            let end = (at + bar_w + 6.0).min(x + w - scored_w);
+            gfx::text(&scored, end, y - 9.0, 16.0, if ok { MINT } else { MUSTARD }, Align::Left);
         }
         _ => {
             let label = if tally.is_empty() { fraction(now, target) } else { tally };
