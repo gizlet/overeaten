@@ -120,7 +120,7 @@ impl Controls {
         };
         #[cfg(not(all(target_os = "linux", feature = "gizlet-os")))]
         let read_time = time;
-        let frame = self.input.read(read_time, false);
+        let frame = self.input.read(read_time);
         self.update(&frame, dt);
     }
 
