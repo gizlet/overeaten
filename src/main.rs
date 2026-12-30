@@ -137,7 +137,7 @@ fn main() {
         // rewriting a buffer the frame still uses stalls the CPU. Many
         // buffers in rotation keep each flush on a fresh one (gizlet/little-prince).
         let buffers = env_num("OVEREATEN_BATCH").unwrap_or(48).max(1);
-        let mut batch = Box::new(ffi::rlLoadRenderBatch(buffers, 1024));
+        let mut batch = Box::new(rayui::paint::load_render_batch(buffers, 1024));
         ffi::rlSetRenderBatchActive(batch.as_mut());
         prof::set_batch(batch.as_mut());
         ffi::SetExitKey(0);
