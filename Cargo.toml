@@ -20,7 +20,7 @@ gizlet-os = ["raylib-sys/nobuild", "rayui/gizlet-os", "gizlet-device-input/evdev
 [dependencies]
 raylib-sys = "6.0"
 rayon = "1"
-rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.11.1" }
+rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.11.2" }
 gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.3.0", features = ["raylib"] }
 
 [dev-dependencies]
